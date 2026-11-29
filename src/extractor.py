@@ -1,5 +1,6 @@
 import json
 import httpx
+from src.providers._http import fetch_text
 from fastapi import HTTPException
 from src.config import ANILIST_URL, iter_miruro_pipe_targets
 from src.parser import encode_pipe_request, decode_pipe_response, deep_translate
@@ -226,18 +227,16 @@ async def fetch_raw_episodes(anilist_id: int) -> dict:
     }
     encoded_req = encode_pipe_request(payload)
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        last_status = None
-        for pipe_target, headers in iter_miruro_pipe_targets(encoded_req):
-            print(f"\n[KUHI API] executing pipe for raw episodes:", pipe_target)
-            try:
-                res = await client.get(pipe_target, headers=headers)
-                last_status = res.status_code
-                if res.status_code == 200:
-                    data = decode_pipe_response(res.text.strip())
-                    deep_translate(data)
-                    return data
-            except Exception as e:
-                print(f"[KUHI API] Failed to connect to {pipe_target}: {e}")
+    last_error = None
+    for pipe_target, headers in iter_miruro_pipe_targets(encoded_req):
+        print(f"\n[KUHI API] executing pipe for raw episodes:", pipe_target)
+        try:
+            response_text = await fetch_text(pipe_target, headers=headers, timeout=15.0)
+            data = decode_pipe_response(response_text.strip())
+            deep_translate(data)
+            return data
+        except Exception as e:
+            last_error = str(e)
+            print(f"[KUHI API] Pipe request failed: {type(e).__name__}: {str(e)[:160]}")
 
-        raise HTTPException(status_code=last_status or 502, detail="pipe request failed")
+    raise HTTPException(status_code=502, detail=f"pipe request failed: {last_error or 'no pipe targets configured'}")
