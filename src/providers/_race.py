@@ -83,7 +83,7 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
     mods = providers()
     if not mods:
         return None
-    ctx = await build_ctx(anilist_id)
+    # Keep total outbound requests under the Workers per-invocation budget.
     if preferred:
         pick = next((m for m in mods if m[0] == preferred), None)
         if pick is not None:
@@ -94,9 +94,12 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
                         "requestedProvider": preferred,
                         "timings": {name: {"seconds": dt, "ok": True}},
                         "defaultProvider": default_provider()}
-            mods = [m for m in mods if m[0] != preferred]
+            mods = [m for m in mods if m[0] != preferred][:2]
             if not mods:
                 return None
+    else:
+        mods = mods[:3]
+    ctx = await build_ctx(anilist_id)
     pending = {asyncio.ensure_future(_watch_one(mod, name, anilist_id, ep, audio, ctx))
                for name, mod in mods}
     timings: dict = {}
@@ -156,6 +159,8 @@ async def merged_episodes(anilist_id: int) -> dict | None:
     if not mods:
         return None
     ctx = await build_ctx(anilist_id)
+    # Episode aggregation is intentionally limited to three providers per invocation.
+    mods = mods[:3]
     results = await asyncio.gather(
         *[_episodes_one(mod, name, anilist_id, ctx) for name, mod in mods])
     merged = {name: data for name, data in results if data}
