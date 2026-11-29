@@ -668,11 +668,20 @@ async def extract_simple(
                     print(f"[KUHI API] success with provider {try_provider}")
                     return proxy_deep_images(result)
                 except Exception as e:
-                    last_error = f"{try_provider}: {type(e).__name__}: {str(e)[:160]}"
+                    error_text = str(e)
+                    if "HTTP 403" in error_text:
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Miruro pipe upstream returned HTTP 403 (Cloudflare access challenge). Native providers did not provide a playable source. The pipe cannot be used until upstream access is restored or replaced.",
+                        )
+                    last_error = f"{try_provider}: {type(e).__name__}: {error_text[:160]}"
                     print(f"[KUHI API] {last_error}")
+        except HTTPException:
+            raise
         except Exception as e:
             last_error = f"{try_provider} error: {str(e)}"
-            print(f"[KUHI API] {last_error}")
+            print(f"[KUHI API] {last_error}"
+            )
             continue
 
     if audio == "dub":
