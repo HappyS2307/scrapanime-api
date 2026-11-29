@@ -360,13 +360,17 @@ button {
     background: #252530;
 }
 button:hover { background: #33333f; }
-video {
+video, iframe.player-frame {
     width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
     max-height: 650px;
     margin-top: 20px;
     background: #000;
+    border: 0;
     border-radius: 10px;
 }
+iframe.player-frame { display: none; }
 pre {
     white-space: pre-wrap;
     word-break: break-word;
@@ -406,6 +410,15 @@ pre {
 <div id="status" class="status">Ready.</div>
 
 <video id="video" controls playsinline></video>
+<iframe
+    id="embedPlayer"
+    class="player-frame"
+    title="Anime episode embed player"
+    allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+    allowfullscreen
+    loading="lazy"
+    referrerpolicy="strict-origin-when-cross-origin"
+></iframe>
 
 <pre id="output"></pre>
 </div>
@@ -425,6 +438,7 @@ async function loadStream() {
     const type = document.getElementById("type").value;
 
     const video = document.getElementById("video");
+    const embedPlayer = document.getElementById("embedPlayer");
     const output = document.getElementById("output");
 
     setStatus("Extracting stream...");
@@ -435,6 +449,9 @@ async function loadStream() {
         hls = null;
     }
 
+    video.style.display = "block";
+    embedPlayer.style.display = "none";
+    embedPlayer.removeAttribute("src");
     video.removeAttribute("src");
     video.load();
 
@@ -539,9 +556,17 @@ async function loadStream() {
         }
 
         if (stream.type === "embed") {
-            setStatus(
-                "Embed stream detected. Direct video playback is not available."
-            );
+            // Embed providers expose their own player page, not a raw media file.
+            // Render it in an iframe instead of assigning it to the HTML5 video element.
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+            video.style.display = "none";
+
+            embedPlayer.src = streamUrl;
+            embedPlayer.style.display = "block";
+
+            setStatus("Embed player loaded. Use the controls inside the player.");
             return;
         }
 
