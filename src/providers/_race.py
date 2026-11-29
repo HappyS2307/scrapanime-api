@@ -94,11 +94,11 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
                         "requestedProvider": preferred,
                         "timings": {name: {"seconds": dt, "ok": True}},
                         "defaultProvider": default_provider()}
-            mods = [m for m in mods if m[0] != preferred][:2]
+            mods = [m for m in mods if m[0] != preferred][:1]
             if not mods:
                 return None
     else:
-        mods = mods[:3]
+        mods = mods[:1]
     ctx = await build_ctx(anilist_id)
     pending = {asyncio.ensure_future(_watch_one(mod, name, anilist_id, ep, audio, ctx))
                for name, mod in mods}
