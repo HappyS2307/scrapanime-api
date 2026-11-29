@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Query, HTTPException
 from typing import Optional
-import httpx
 import base64
+from src.providers._http import fetch_text
 
 from src.queries import MEDIA_LIST_FIELDS, MEDIA_FULL_FIELDS
 from src.parser import proxy_deep_images, inject_source_slugs, encode_pipe_request, decode_pipe_response
@@ -500,19 +500,17 @@ async def get_sources(
     }
     encoded_req = encode_pipe_request(payload)
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        last_status = None
-        for pipe_target, headers in iter_miruro_pipe_targets(encoded_req):
-            print(f"\n[KUHI API] extracting stream sources pipe targeting:", pipe_target)
-            try:
-                res = await client.get(pipe_target, headers=headers)
-                last_status = res.status_code
-                if res.status_code == 200:
-                    return proxy_deep_images(decode_pipe_response(res.text.strip()))
-            except Exception as e:
-                print(f"[KUHI API] Failed to connect to {pipe_target}: {e}")
+    last_error = None
+    for pipe_target, headers in iter_miruro_pipe_targets(encoded_req):
+        print(f"\n[KUHI API] extracting stream sources pipe targeting:", pipe_target)
+        try:
+            response_text = await fetch_text(pipe_target, headers=headers, timeout=15.0)
+            return proxy_deep_images(decode_pipe_response(response_text.strip()))
+        except Exception as e:
+            last_error = str(e)
+            print(f"[KUHI API] Pipe source request failed: {type(e).__name__}: {str(e)[:160]}")
 
-        raise HTTPException(status_code=last_status or 502, detail="fetching pipe failed real bad")
+    raise HTTPException(status_code=502, detail=f"fetching pipe failed: {last_error or 'no pipe targets configured'}")
 
 
 @router.get("/extract/{query}")
@@ -655,21 +653,16 @@ async def extract_simple(
             }
             encoded_req = encode_pipe_request(payload)
 
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                for pipe_target, headers in iter_miruro_pipe_targets(encoded_req):
-                    print(f"\n[KUHI API] trying provider {try_provider}: {pipe_target}")
-                    try:
-                        res = await client.get(pipe_target, headers=headers)
-
-                        if res.status_code == 200:
-                            result = decode_pipe_response(res.text.strip())
-                            print(f"[KUHI API] success with provider {try_provider}")
-                            return proxy_deep_images(result)
-
-                        last_error = f"{try_provider} failed: {res.status_code}"
-                        print(f"[KUHI API] {last_error}")
-                    except Exception as e:
-                        print(f"[KUHI API] Failed to connect to {pipe_target}: {e}")
+            for pipe_target, headers in iter_miruro_pipe_targets(encoded_req):
+                print(f"\n[KUHI API] trying provider {try_provider}: {pipe_target}")
+                try:
+                    response_text = await fetch_text(pipe_target, headers=headers, timeout=15.0)
+                    result = decode_pipe_response(response_text.strip())
+                    print(f"[KUHI API] success with provider {try_provider}")
+                    return proxy_deep_images(result)
+                except Exception as e:
+                    last_error = f"{try_provider}: {type(e).__name__}: {str(e)[:160]}"
+                    print(f"[KUHI API] {last_error}")
         except Exception as e:
             last_error = f"{try_provider} error: {str(e)}"
             print(f"[KUHI API] {last_error}")
