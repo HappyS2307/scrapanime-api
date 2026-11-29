@@ -49,7 +49,7 @@ def record_latency(name: str, seconds: float, ok: bool, kind: str = "watch"):
 def default_provider():
     if not _latency:
         # Anikoto is the currently verified low-fanout provider for extraction.
-    return "anikoto"
+        return "anikoto"
     return sorted(_latency.items(), key=lambda kv: kv[1])[0][0]
 
 
