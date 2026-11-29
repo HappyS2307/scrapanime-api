@@ -635,7 +635,14 @@ async def extract_simple(
                             if ep.get("number") == episode:
                                 providers_to_try.append((prov, cat, ep.get("id")))
                                 break
+                if len(providers_to_try) >= 2:
+                    break
+        if len(providers_to_try) >= 2:
+            break
 
+    # Limit source resolution attempts per invocation; the Worker has a hard
+    # subrequest budget shared by all upstream requests in this endpoint.
+    providers_to_try = providers_to_try[:2]
     for try_provider, try_cat, try_ep_id in providers_to_try:
         try:
             enc_id = base64.urlsafe_b64encode(try_ep_id.encode()).decode().rstrip('=')
