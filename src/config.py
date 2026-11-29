@@ -6,10 +6,10 @@ HEADERS = BASE_HEADERS
 
 ANILIST_URL = "https://graphql.anilist.co"
 
+# Keep one pipe host per request to avoid exhausting Workers subrequests.
+# Add fallback hosts only after the provider fanout is safely budgeted.
 MIRURO_BASE_URLS = [
     "https://www.miruro.ru",
-    "https://www.miruro.bz",
-    "https://www.miruro.online",
 ]
 
 MIRURO_PIPE_PATH = "/api/secure/pipe"
