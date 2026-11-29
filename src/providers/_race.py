@@ -48,7 +48,8 @@ def record_latency(name: str, seconds: float, ok: bool, kind: str = "watch"):
 
 def default_provider():
     if not _latency:
-        return RANKING[0]
+        # Anikoto is the currently verified low-fanout provider for extraction.
+    return "anikoto"
     return sorted(_latency.items(), key=lambda kv: kv[1])[0][0]
 
 
@@ -129,7 +130,9 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
         if name in by_name and name not in candidates:
             candidates.append(name)
     # Sequential and bounded fallback avoids concurrent request fanout.
-    candidates = candidates[:3]
+    # Keep each extraction under the Workers Free subrequest budget. Start
+    # with the verified provider; use at most one fallback in the same request.
+    candidates = candidates[:2]
 
     timings = {}
     for name in candidates:
