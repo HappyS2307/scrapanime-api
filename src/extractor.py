@@ -1,11 +1,18 @@
+import json
 import httpx
 from fastapi import HTTPException
 from src.config import ANILIST_URL, iter_miruro_pipe_targets
 from src.parser import encode_pipe_request, decode_pipe_response, deep_translate
 
+try:
+    # Use Cloudflare Workers' native Fetch API for outbound HTTP requests.
+    # This avoids depending on Python socket-based transport behavior in Pyodide.
+    from workers import fetch as workers_fetch
+except Exception:
+    workers_fetch = None
+
 
 async def anilist_query(query: str, variables: dict = None):
-
     body = {"query": query}
     if variables:
         body["variables"] = variables
@@ -18,11 +25,48 @@ async def anilist_query(query: str, variables: dict = None):
         "Referer": "https://www.miruro.ru/",
     }
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        res = await client.post(ANILIST_URL, json=body, headers=headers)
-        if res.status_code != 200:
-            raise HTTPException(status_code=500, detail="anilist query failed")
-        return res.json().get("data", {})
+    try:
+        if workers_fetch is not None:
+            response = await workers_fetch(
+                ANILIST_URL,
+                method="POST",
+                headers=headers,
+                body=json.dumps(body),
+            )
+            status = int(response.status)
+            response_text = await response.text()
+            if status != 200:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"AniList upstream returned HTTP {status}",
+                )
+            try:
+                payload = json.loads(response_text)
+            except Exception:
+                raise HTTPException(status_code=502, detail="AniList returned invalid JSON")
+        else:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.post(ANILIST_URL, json=body, headers=headers)
+            if res.status_code != 200:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"AniList upstream returned HTTP {res.status_code}",
+                )
+            payload = res.json()
+
+        errors = payload.get("errors")
+        if errors:
+            message = str((errors[0] or {}).get("message", "GraphQL request failed"))[:180]
+            raise HTTPException(status_code=502, detail=f"AniList GraphQL error: {message}")
+        return payload.get("data", {})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f"[KUHI API] AniList request failed: {type(exc).__name__}: {str(exc)[:240]}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"AniList connection failed ({type(exc).__name__})",
+        ) from exc
 
 
 async def fetch_raw_episodes(anilist_id: int) -> dict:
