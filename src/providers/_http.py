@@ -1,3 +1,4 @@
+import asyncio
 import json
 import httpx
 
@@ -22,8 +23,13 @@ HTML_HEADERS = {
 
 async def _get_response_text(url: str, headers: dict, timeout: float) -> tuple[int, str]:
     if workers_fetch is not None:
-        response = await workers_fetch(url, method="GET", headers=headers)
-        return int(response.status), await response.text()
+        async def _native_fetch():
+            response = await workers_fetch(url, method="GET", headers=headers)
+            return int(response.status), await response.text()
+        try:
+            return await asyncio.wait_for(_native_fetch(), timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            raise TimeoutError(f"HTTP request timed out after {timeout}s: {url}") from exc
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         response = await client.get(url, headers=headers)
     return response.status_code, response.text
