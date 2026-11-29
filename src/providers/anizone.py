@@ -4,10 +4,9 @@ import math
 import re
 from urllib.parse import quote
 
-import httpx
 
 from src.providers import _cache
-from src.providers._http import UA, fetch_text
+from src.providers._http import UA, fetch_text, fetch_response
 from src.providers._match import (
     build_titles, decode_entities, dice_coeff, episode_meta,
     expected_count, get_prequel_offset,
@@ -87,11 +86,8 @@ async def _request(url, *, method="GET", headers=None, json_body=None, cookies=N
         h.update(headers)
     if cookies:
         h["Cookie"] = _cookie_header(cookies)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        if method == "POST":
-            res = await client.post(url, headers=h, json=json_body)
-        else:
-            res = await client.get(url, headers=h)
+    res = await fetch_response(url, method=method, headers=h, json_body=json_body,
+                               timeout=timeout)
     text = res.text
     if res.status_code != 200:
         raise RuntimeError(f"AniZone HTTP {res.status_code}: {url}")
