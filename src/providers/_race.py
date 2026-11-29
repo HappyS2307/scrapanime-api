@@ -73,7 +73,9 @@ async def _watch_one(mod, name, anilist_id, ep, audio, ctx):
             return name, streams, dt, True
         return name, None, dt, False
     except Exception as e:
-        return name, None, round(time.time() - t0, 3), False
+        dt = round(time.time() - t0, 3)
+        print(f"[RACE] {name} watch failed for AniList {anilist_id} ep {ep} ({audio}) after {dt}s: {type(e).__name__}: {str(e)[:180]}")
+        return name, None, dt, False
 
 
 async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
