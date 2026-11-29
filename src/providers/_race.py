@@ -9,8 +9,8 @@ RANKING = [
     "kaa", "anibd", "animegg", "mkissa", "animeonsen",
 ]
 
-WATCH_TIMEOUT = 75.0
-EPISODES_TIMEOUT = 60.0
+WATCH_TIMEOUT = 22.0
+EPISODES_TIMEOUT = 25.0
 WATCH_CACHE_TTL = 45.0
 
 _latency: dict = {}
@@ -114,7 +114,7 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
 
         if pending:
             try:
-                done2, pending2 = await asyncio.wait(pending, timeout=8.0)
+                done2, pending2 = await asyncio.wait(pending, timeout=2.0)
                 for task in done2:
                     try:
                         name, streams, dt, ok = task.result()
