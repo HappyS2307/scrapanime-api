@@ -59,18 +59,49 @@ def latency_table() -> dict:
             for name in RANKING}
 
 
+def _usable_streams(streams: list | None) -> list:
+    """Keep actual player sources and reject download shortlinks."""
+    usable = []
+    for stream in streams or []:
+        if not isinstance(stream, dict):
+            continue
+        url = str(stream.get("url") or "").strip()
+        kind = str(stream.get("type") or "").lower()
+        server = str(stream.get("server") or "").lower()
+        if not url:
+            continue
+        try:
+            from urllib.parse import urlparse
+            host = (urlparse(url).hostname or "").lower()
+        except Exception:
+            host = ""
+        # Anikoto's Kiwi entries are Pahe shortlinks, not media streams.
+        if "kiwi" in server or host.endswith("nekostream.site"):
+            continue
+        if kind not in ("hls", "m3u8", "embed", "mp4", "dash"):
+            continue
+        usable.append(dict(stream))
+    if usable and not any(item.get("isActive") is True for item in usable):
+        usable[0]["isActive"] = True
+    return usable
+
+
 async def _watch_one(mod, name, anilist_id, ep, audio, ctx):
     key = (name, anilist_id, ep, audio)
     hit = _watch_cache.get(key)
     if hit and hit[0] > time.time():
-        return name, hit[1], 0.0, True
+        cached = _usable_streams(hit[1])
+        if cached:
+            return name, cached, 0.0, True
     t0 = time.time()
     try:
         streams = await asyncio.wait_for(mod.watch(anilist_id, audio, ep, ctx), WATCH_TIMEOUT)
+        streams = _usable_streams(streams)
         dt = round(time.time() - t0, 3)
         if streams:
             _watch_cache[key] = (time.time() + WATCH_CACHE_TTL, streams)
             return name, streams, dt, True
+        print(f"[RACE] {name} returned no playable sources for AniList {anilist_id} ep {ep} ({audio})")
         return name, None, dt, False
     except Exception as e:
         dt = round(time.time() - t0, 3)
@@ -83,61 +114,41 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
     mods = providers()
     if not mods:
         return None
-    # Keep total outbound requests under the Workers per-invocation budget.
-    if preferred:
-        pick = next((m for m in mods if m[0] == preferred), None)
-        if pick is not None:
-            name, streams, dt, ok = await _watch_one(pick[1], pick[0], anilist_id, ep, audio, ctx)
-            record_latency(name, dt, ok)
-            if ok:
-                return {"provider": name, "streams": streams,
-                        "requestedProvider": preferred,
-                        "timings": {name: {"seconds": dt, "ok": True}},
-                        "defaultProvider": default_provider()}
-            mods = [m for m in mods if m[0] != preferred][:1]
-            if not mods:
-                return None
-    else:
-        mods = mods[:1]
     ctx = await build_ctx(anilist_id)
-    pending = {asyncio.ensure_future(_watch_one(mod, name, anilist_id, ep, audio, ctx))
-               for name, mod in mods}
-    timings: dict = {}
-    winner = None
-    try:
-        while pending:
-            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                name, streams, dt, ok = task.result()
-                timings[name] = {"seconds": dt, "ok": ok}
-                record_latency(name, dt, ok)
-                if ok and winner is None:
-                    winner = {"provider": name, "streams": streams}
-            if winner is not None:
-                break
-    finally:
 
-        if pending:
-            try:
-                done2, pending2 = await asyncio.wait(pending, timeout=2.0)
-                for task in done2:
-                    try:
-                        name, streams, dt, ok = task.result()
-                        timings[name] = {"seconds": dt, "ok": ok}
-                        record_latency(name, dt, ok)
-                    except Exception:
-                        pass
-                pending = pending2
-            finally:
-                for task in pending:
-                    task.cancel()
-    if winner is None:
-        return None
-    winner["timings"] = timings
-    winner["defaultProvider"] = default_provider()
-    if preferred:
-        winner["requestedProvider"] = preferred
-    return winner
+    by_name = {name: mod for name, mod in mods}
+    candidates = []
+    if preferred and preferred in by_name:
+        candidates.append(preferred)
+    elif not preferred:
+        current_default = default_provider()
+        if current_default in by_name:
+            candidates.append(current_default)
+
+    for name in RANKING:
+        if name in by_name and name not in candidates:
+            candidates.append(name)
+    # Sequential and bounded fallback avoids concurrent request fanout.
+    candidates = candidates[:3]
+
+    timings = {}
+    for name in candidates:
+        result_name, streams, dt, ok = await _watch_one(
+            by_name[name], name, anilist_id, ep, audio, ctx
+        )
+        timings[name] = {"seconds": dt, "ok": ok}
+        record_latency(name, dt, ok)
+        if ok and streams:
+            result = {
+                "provider": result_name,
+                "streams": streams,
+                "timings": timings,
+                "defaultProvider": default_provider(),
+            }
+            if preferred:
+                result["requestedProvider"] = preferred
+            return result
+    return None
 
 
 async def _episodes_one(mod, name, anilist_id, ctx):
