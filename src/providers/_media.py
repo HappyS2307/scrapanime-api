@@ -1,8 +1,6 @@
-import httpx
-
 from src.extractor import anilist_query
 from src.providers import _cache
-from src.providers._http import UA
+from src.providers._http import UA, fetch_json
 
 ARM = "https://arm.haglund.dev/api/v2/ids"
 ANIZIP = "https://api.ani.zip/mappings"
@@ -20,14 +18,11 @@ _STATUS = {"RELEASING": "RELEASING", "FINISHED": "FINISHED",
 
 async def _fetch_arm(anilist_id: int):
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            res = await client.get(
-                f"{ARM}?source=anilist&id={anilist_id}",
-                headers={"User-Agent": UA, "Accept": "application/json"},
-            )
-        if res.status_code != 200:
-            return None
-        return res.json()
+        return await fetch_json(
+            f"{ARM}?source=anilist&id={anilist_id}",
+            headers={"User-Agent": UA, "Accept": "application/json"},
+            timeout=12.0,
+        )
     except Exception:
         return None
 
@@ -73,14 +68,11 @@ async def get_media(anilist_id: int) -> dict:
 
 async def get_anizip(anilist_id: int):
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            res = await client.get(
-                f"{ANIZIP}?anilist_id={anilist_id}",
-                headers={"User-Agent": UA, "Accept": "application/json"},
-            )
-        if res.status_code != 200:
-            return None
-        return res.json()
+        return await fetch_json(
+            f"{ANIZIP}?anilist_id={anilist_id}",
+            headers={"User-Agent": UA, "Accept": "application/json"},
+            timeout=12.0,
+        )
     except Exception:
         return None
 
