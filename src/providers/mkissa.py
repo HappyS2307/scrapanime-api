@@ -8,10 +8,9 @@ import time
 import unicodedata
 from urllib.parse import quote, urljoin, urlparse
 
-import httpx
 
 from src.providers import _cache
-from src.providers._http import UA, fetch_json, fetch_text
+from src.providers._http import fetch_response, UA, fetch_json, fetch_text
 from src.providers._match import build_titles, decode_entities, episode_meta, expected_count
 from src.providers._media import build_ctx
 
@@ -137,8 +136,7 @@ def api_headers(build_id: str, extra=None):
 
 
 async def _session_get_text(url, headers=None, timeout=FETCH_TIMEOUT):
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        res = await client.get(url, headers=browser_headers(headers or {}))
+    res = await fetch_response(url, headers=browser_headers(headers or {}), timeout=timeout)
     store_cookies(res.headers)
     if res.status_code != 200:
         raise RuntimeError(f"Fetch {res.status_code}: {url}")
@@ -147,25 +145,22 @@ async def _session_get_text(url, headers=None, timeout=FETCH_TIMEOUT):
 
 async def _api_request(method, url, headers=None, json_body=None, timeout=FETCH_TIMEOUT):
     merged = browser_headers(headers or {})
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        if method == "POST":
-            res = await client.post(url, headers=merged, json=json_body)
-        else:
-            res = await client.get(url, headers=merged)
+    res = await fetch_response(url, method=method, headers=merged,
+                               json_body=json_body if method == "POST" else None,
+                               timeout=timeout)
     store_cookies(res.headers)
     return res
 
 
 async def _raw_get(url, headers=None, timeout=EXTRACT_TIMEOUT):
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        res = await client.get(url, headers=headers or {})
+    res = await fetch_response(url, headers=headers or {}, timeout=timeout)
     store_cookies(res.headers)
     return res
 
 
 async def _raw_post(url, payload, headers=None, timeout=EXTRACT_TIMEOUT):
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        res = await client.post(url, headers=headers or {}, json=payload)
+    res = await fetch_response(url, method="POST", headers=headers or {},
+                               json_body=payload, timeout=timeout)
     store_cookies(res.headers)
     return res
 
