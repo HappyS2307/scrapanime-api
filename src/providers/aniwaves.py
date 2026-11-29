@@ -3,10 +3,9 @@ import json
 import re
 from urllib.parse import quote, urljoin, urlparse
 
-import httpx
 
 from src.providers import _cache
-from src.providers._http import UA, fetch_json, fetch_text
+from src.providers._http import fetch_response, UA, fetch_json, fetch_text
 from src.providers._match import (
     attr, build_titles, decode_entities, dice_coeff, episode_meta,
     expected_count, strip_tags,
@@ -445,9 +444,9 @@ async def _aniwaves_extract_datasv(embed_url: str, referer: str) -> list:
 
     async def _head_ok(item):
         try:
-            async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
-                res = await client.head(item["url"], headers={"User-Agent": UA,
-                                                                "Referer": origin})
+            res = await fetch_response(item["url"], method="HEAD",
+                                       headers={"User-Agent": UA, "Referer": origin},
+                                       timeout=12.0)
             return item if res.status_code < 400 else None
         except Exception:
             return None
