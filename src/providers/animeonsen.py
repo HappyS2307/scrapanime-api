@@ -3,9 +3,9 @@ import base64
 import re
 from urllib.parse import quote, unquote, urlparse
 
-import httpx
 
 from src.providers import _cache
+from src.providers._http import fetch_response
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -71,12 +71,11 @@ def _origin(value: str) -> str:
 
 
 async def _create_session() -> dict:
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        res = await client.get(f"{SITE}/", headers={
-            "User-Agent": UA,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-        })
+    res = await fetch_response(f"{SITE}/", headers={
+        "User-Agent": UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }, timeout=20.0)
     if res.status_code != 200:
         raise RuntimeError(f"AnimeOnsen homepage HTTP {res.status_code}")
     html = res.text
@@ -108,14 +107,13 @@ async def _get_session(force: bool = False) -> dict:
 
 async def _api_json(path: str, retry: bool = True):
     current = await _get_session()
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        res = await client.get(f"{current['apiOrigin']}{path}", headers={
-            "Authorization": f"Bearer {current['token']}",
-            "Accept": "application/json, text/plain, */*",
-            "Origin": SITE,
-            "Referer": f"{SITE}/",
-            "User-Agent": UA,
-        })
+    res = await fetch_response(f"{current['apiOrigin']}{path}", headers={
+        "Authorization": f"Bearer {current['token']}",
+        "Accept": "application/json, text/plain, */*",
+        "Origin": SITE,
+        "Referer": f"{SITE}/",
+        "User-Agent": UA,
+    }, timeout=20.0)
     if res.status_code in (401, 403) and retry:
         await _get_session(True)
         return await _api_json(path, False)
@@ -129,17 +127,16 @@ async def _api_json(path: str, retry: bool = True):
 
 async def _search(query: str, retry: bool = True) -> list:
     current = await _get_session()
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        res = await client.post(f"{current['searchOrigin']}/multi-search",
-                                headers={
-                                    "Authorization": f"Bearer {current['searchToken']}",
-                                    "Accept": "application/json",
-                                    "Origin": SITE,
-                                    "Referer": f"{SITE}/",
-                                    "User-Agent": UA,
-                                },
-                                json={"queries": [{"indexUid": "content", "q": query,
-                                                   "limit": 20}]})
+    res = await fetch_response(f"{current['searchOrigin']}/multi-search", method="POST",
+                               headers={
+                                   "Authorization": f"Bearer {current['searchToken']}",
+                                   "Accept": "application/json",
+                                   "Origin": SITE,
+                                   "Referer": f"{SITE}/",
+                                   "User-Agent": UA,
+                               },
+                               json_body={"queries": [{"indexUid": "content", "q": query,
+                                                      "limit": 20}]}, timeout=20.0)
     if res.status_code in (401, 403) and retry:
         await _get_session(True)
         return await _search(query, False)
