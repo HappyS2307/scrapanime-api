@@ -1,10 +1,9 @@
 import asyncio
 import re
 
-import httpx
 
 from src.providers import _cache
-from src.providers._http import UA, fetch_json
+from src.providers._http import UA, fetch_json, fetch_response
 from src.providers._match import build_titles, dice_coeff, episode_meta, expected_count
 from src.providers._media import build_ctx
 
@@ -17,10 +16,9 @@ _JSON_HEADERS = {"User-Agent": UA, "Accept": "application/json"}
 
 async def kaa_search(query: str) -> list:
 
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        res = await client.post(f"{BASE}/api/fsearch",
-                                headers={**_JSON_HEADERS, "Content-Type": "application/json"},
-                                json={"page": 1, "query": query})
+    res = await fetch_response(f"{BASE}/api/fsearch", method="POST",
+                               headers={**_JSON_HEADERS, "Content-Type": "application/json"},
+                               json_body={"page": 1, "query": query}, timeout=20.0)
     if res.status_code != 200:
         raise RuntimeError(f"kaa fsearch HTTP {res.status_code}")
     data = res.json()
