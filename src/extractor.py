@@ -21,8 +21,7 @@ async def anilist_query(query: str, variables: dict = None):
         "Content-Type": "application/json",
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
-        "Origin": "https://www.miruro.ru",
-        "Referer": "https://www.miruro.ru/",
+        # Do not impersonate the Miruro website when calling AniList directly.
     }
 
     try:
@@ -36,9 +35,10 @@ async def anilist_query(query: str, variables: dict = None):
             status = int(response.status)
             response_text = await response.text()
             if status != 200:
+                excerpt = " ".join(response_text.split())[:300]
                 raise HTTPException(
                     status_code=502,
-                    detail=f"AniList upstream returned HTTP {status}",
+                    detail=f"AniList upstream returned HTTP {status}: {excerpt or 'no response body'}",
                 )
             try:
                 payload = json.loads(response_text)
@@ -48,9 +48,10 @@ async def anilist_query(query: str, variables: dict = None):
             async with httpx.AsyncClient(timeout=15.0) as client:
                 res = await client.post(ANILIST_URL, json=body, headers=headers)
             if res.status_code != 200:
+                excerpt = " ".join(res.text.split())[:300]
                 raise HTTPException(
                     status_code=502,
-                    detail=f"AniList upstream returned HTTP {res.status_code}",
+                    detail=f"AniList upstream returned HTTP {res.status_code}: {excerpt or 'no response body'}",
                 )
             payload = res.json()
 
