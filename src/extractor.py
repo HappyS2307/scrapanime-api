@@ -13,6 +13,8 @@ except Exception:
 
 
 ANIMAP_BASE = "https://animap.id"
+# AniList explicitly returned a manual 403 block for this Worker. Do not retry it.
+ANILIST_BLOCKED = True
 
 
 def _animap_to_media(item: dict) -> dict:
@@ -134,7 +136,8 @@ async def _animap_fallback(query: str, variables: dict | None) -> dict:
         media = [_animap_to_media(row) for row in mapped if isinstance(row, dict)]
         return {"Page": {
             "pageInfo": {
-                "total": len(ids), "currentPage": page, "lastPage": page,
+                "total": len(ids), "currentPage": page,
+                "lastPage": page + 1 if len(ids) >= limit else page,
                 "hasNextPage": len(ids) >= limit, "perPage": per_page,
             },
             "media": media,
@@ -147,6 +150,9 @@ async def _animap_fallback(query: str, variables: dict | None) -> dict:
 
 
 async def anilist_query(query: str, variables: dict = None):
+    if ANILIST_BLOCKED:
+        return await _animap_fallback(query, variables)
+
     body = {"query": query}
     if variables:
         body["variables"] = variables
