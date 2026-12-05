@@ -53,9 +53,6 @@ class HlsPlaylistRewriteTests(unittest.TestCase):
         self.assertIsNone(_normalize_hls_playlist('{"error":"blocked"}'))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class HlsByteRangeTests(unittest.TestCase):
     def test_explicit_range(self):
@@ -94,3 +91,6 @@ class HlsByteRangeTests(unittest.TestCase):
             _apply_single_byte_range(original, "bytes=0-1,4-5"),
             (200, original, None),
         )
+
+if __name__ == "__main__":
+    unittest.main()
