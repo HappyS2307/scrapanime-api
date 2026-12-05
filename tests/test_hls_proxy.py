@@ -55,3 +55,42 @@ class HlsPlaylistRewriteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HlsByteRangeTests(unittest.TestCase):
+    def test_explicit_range(self):
+        from src.main import _apply_single_byte_range
+        self.assertEqual(
+            _apply_single_byte_range(b"0123456789", "bytes=2-5"),
+            (206, b"2345", "bytes 2-5/10"),
+        )
+
+    def test_open_ended_range(self):
+        from src.main import _apply_single_byte_range
+        self.assertEqual(
+            _apply_single_byte_range(b"0123456789", "bytes=7-"),
+            (206, b"789", "bytes 7-9/10"),
+        )
+
+    def test_suffix_range(self):
+        from src.main import _apply_single_byte_range
+        self.assertEqual(
+            _apply_single_byte_range(b"0123456789", "bytes=-3"),
+            (206, b"789", "bytes 7-9/10"),
+        )
+
+    def test_unsatisfiable_range(self):
+        from src.main import _apply_single_byte_range
+        self.assertEqual(
+            _apply_single_byte_range(b"0123456789", "bytes=20-30"),
+            (416, b"", "bytes */10"),
+        )
+
+    def test_missing_or_multi_range_is_not_sliced(self):
+        from src.main import _apply_single_byte_range
+        original = b"0123456789"
+        self.assertEqual(_apply_single_byte_range(original, None), (200, original, None))
+        self.assertEqual(
+            _apply_single_byte_range(original, "bytes=0-1,4-5"),
+            (200, original, None),
+        )
