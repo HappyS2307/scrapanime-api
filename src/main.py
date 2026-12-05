@@ -8,7 +8,7 @@ from src.config import HEADERS
 
 import httpx
 import os
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse, urlsplit, urlunsplit
 import re
 import json
 
@@ -196,8 +196,42 @@ async def proxy_segment(url: str, referer: str, request: Request):
         if request.headers.get("if-range"):
             headers["If-Range"] = request.headers["if-range"]
 
+        # KAA's HLS playlists can reference two interchangeable segment
+        # mirrors. One mirror is intermittently blocked (HTTP 403) while the
+        # other serves the same path. Retry only this observed host pair.
+        parsed = urlsplit(url)
+        mirror_hosts = {
+            "st1.advancedairesearchlab.xyz": "st1.habibikun.xyz",
+            "st1.habibikun.xyz": "st1.advancedairesearchlab.xyz",
+        }
+        alternate_host = mirror_hosts.get((parsed.hostname or "").lower())
+        candidates = [url]
+        if alternate_host:
+            netloc = parsed.netloc.replace(parsed.hostname, alternate_host, 1)
+            candidates.append(urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)))
+
+        response = None
+        last_error = None
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            response = await client.get(url, headers=headers)
+            for index, candidate_url in enumerate(candidates):
+                try:
+                    candidate_response = await client.get(candidate_url, headers=headers)
+                    response = candidate_response
+                    if candidate_response.status_code < 400:
+                        if index:
+                            print(f"[HLS] segment mirror fallback succeeded: {alternate_host}")
+                        break
+                    if index == 0 and len(candidates) > 1:
+                        print(
+                            f"[HLS] segment mirror returned HTTP {candidate_response.status_code}; "
+                            f"retrying alternate mirror"
+                        )
+                except httpx.HTTPError as exc:
+                    last_error = exc
+                    if index == len(candidates) - 1:
+                        raise
+        if response is None:
+            raise last_error or httpx.RequestError("segment request failed")
 
         body = response.content
         status_code = response.status_code
