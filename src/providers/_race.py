@@ -89,8 +89,15 @@ def _usable_streams(streams: list | None) -> list:
         if kind not in ("hls", "m3u8", "embed", "mp4", "dash"):
             continue
         usable.append(dict(stream))
-    if usable and not any(item.get("isActive") is True for item in usable):
-        usable[0]["isActive"] = True
+    # Prefer an extracted media URL over an embed page. Some provider embed
+    # pages return a branded "file not found" screen even though another
+    # server in the same response has a usable HLS/MP4 source.
+    usable.sort(key=lambda item: (
+        1 if str(item.get("type") or "").lower() == "embed" else 0,
+        -(int(item.get("priority") or 0))
+    ))
+    for index, item in enumerate(usable):
+        item["isActive"] = index == 0
     return usable
 
 
