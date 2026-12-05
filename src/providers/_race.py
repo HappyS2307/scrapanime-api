@@ -5,8 +5,8 @@ import time
 from src.providers._media import build_ctx
 
 RANKING = [
-    "anineko", "anizone", "anikoto", "reanime", "aniwaves",
-    "kaa", "anibd", "animegg", "mkissa", "animeonsen",
+    "anineko", "anizone", "anikoto", "aniwaves",
+    "kaa", "anibd", "animegg", "mkissa", "animeonsen", "reanime",
 ]
 
 WATCH_TIMEOUT = 22.0
@@ -78,6 +78,13 @@ def _usable_streams(streams: list | None) -> list:
             host = ""
         # Anikoto's Kiwi entries are Pahe shortlinks, not media streams.
         if "kiwi" in server or host.endswith("nekostream.site"):
+            continue
+        # The observed Flixcloud fetch*.flixcloud.cc HLS endpoint returns an
+        # encrypted payload (not an #EXTM3U manifest). The generic HLS proxy
+        # cannot decode it, so skip this known-incompatible source and let
+        # race_watch continue to another provider.
+        if kind in ("hls", "m3u8") and host.startswith("fetch") and host.endswith(".flixcloud.cc"):
+            print(f"[RACE] skipping encrypted Flixcloud manifest source: {host}")
             continue
         if kind not in ("hls", "m3u8", "embed", "mp4", "dash"):
             continue
