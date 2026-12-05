@@ -1,6 +1,7 @@
 import unittest
 
-from src.providers._match import select_series
+from src.providers._match import select_series, expected_count, _prequel_offset
+from src.providers._race import _usable_streams
 
 
 class SelectSeriesSafetyTests(unittest.IsolatedAsyncioTestCase):
@@ -32,6 +33,35 @@ class SelectSeriesSafetyTests(unittest.IsolatedAsyncioTestCase):
             offset=0,
         )
         self.assertIsNone(result)
+
+
+    def test_anilist_episode_count_wins_over_larger_anizip_catalog(self):
+        self.assertEqual(
+            expected_count({"episodes": 12}, {"episodes": {str(i): {} for i in range(1, 61)}}),
+            12,
+        )
+
+    def test_prequel_offsets_sum_a_chain(self):
+        relations = {"edges": [{
+            "relationType": "PREQUEL",
+            "node": {
+                "type": "ANIME", "episodes": 24,
+                "relations": {"edges": [{
+                    "relationType": "PREQUEL",
+                    "node": {"type": "ANIME", "episodes": 12, "relations": {"edges": []}},
+                }]},
+            },
+        }]}
+        self.assertEqual(_prequel_offset(relations), 36)
+
+    def test_direct_stream_is_active_before_embed_fallback(self):
+        streams = _usable_streams([
+            {"url": "https://embed.example/watch", "type": "embed", "isActive": True},
+            {"url": "https://cdn.example/master.m3u8", "type": "hls", "isActive": False},
+        ])
+        self.assertEqual(streams[0]["type"], "hls")
+        self.assertTrue(streams[0]["isActive"])
+        self.assertFalse(streams[1]["isActive"])
 
     async def test_accepts_clear_high_confidence_match(self):
         async def scrape(_slug):
