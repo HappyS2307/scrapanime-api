@@ -177,7 +177,7 @@ async def merged_episodes(anilist_id: int) -> dict | None:
     # Include more than the first three providers. Provider catalogues have
     # different coverage, so early providers returning empty episode lists
     # must not hide episodes available from later providers.
-    mods = mods[:6]
+    mods = mods[:4]
     results = await asyncio.gather(
         *[_episodes_one(mod, name, anilist_id, ctx) for name, mod in mods])
     merged = {name: data for name, data in results if data}
