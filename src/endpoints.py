@@ -621,6 +621,7 @@ async def extract_simple(
         raise HTTPException(status_code=404, detail=f"episode {episode} not found in any provider")
 
     last_error = None
+    saw_pipe_403 = False
     providers_to_try = [(target_provider, target_cat, target_episode_id)]
 
     for prov in ranking:
@@ -635,14 +636,14 @@ async def extract_simple(
                             if ep.get("number") == episode:
                                 providers_to_try.append((prov, cat, ep.get("id")))
                                 break
-                if len(providers_to_try) >= 2:
+                if len(providers_to_try) >= 4:
                     break
-        if len(providers_to_try) >= 2:
+        if len(providers_to_try) >= 4:
             break
 
-    # Limit source resolution attempts per invocation; the Worker has a hard
-    # subrequest budget shared by all upstream requests in this endpoint.
-    providers_to_try = providers_to_try[:2]
+    # Keep pipe resolution bounded while allowing more than one catalogue
+    # provider to recover from missing or blocked upstream entries.
+    providers_to_try = providers_to_try[:4]
     for try_provider, try_cat, try_ep_id in providers_to_try:
         try:
             enc_id = base64.urlsafe_b64encode(try_ep_id.encode()).decode().rstrip('=')
@@ -670,10 +671,7 @@ async def extract_simple(
                 except Exception as e:
                     error_text = str(e)
                     if "HTTP 403" in error_text:
-                        raise HTTPException(
-                            status_code=503,
-                            detail="Miruro pipe upstream returned HTTP 403 (Cloudflare access challenge). Native providers did not provide a playable source. The pipe cannot be used until upstream access is restored or replaced.",
-                        )
+                        saw_pipe_403 = True
                     last_error = f"{try_provider}: {type(e).__name__}: {error_text[:160]}"
                     print(f"[KUHI API] {last_error}")
         except HTTPException:
@@ -683,6 +681,12 @@ async def extract_simple(
             print(f"[KUHI API] {last_error}"
             )
             continue
+
+    if saw_pipe_403:
+        raise HTTPException(
+            status_code=503,
+            detail="Miruro pipe upstream returned HTTP 403 (Cloudflare access challenge) for the attempted sources. Provider fallback was attempted, but the upstream currently blocks extraction. Restore upstream access or configure a working alternative source.",
+        )
 
     if audio == "dub":
         raise HTTPException(
