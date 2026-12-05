@@ -73,7 +73,9 @@ def _rewrite_playlist(playlist: str, playlist_url: str, referer: str) -> str:
         if stripped.startswith("#"):
             def replace_uri(match):
                 target = urljoin(playlist_url, match.group(1))
-                return 'URI="' + _proxy_url("/proxy_segment", target, referer) + '"'
+                target_path = urlparse(target).path.lower()
+                proxy_path = "/proxy_m3u8" if target_path.endswith((".m3u8", ".m3u")) else "/proxy_segment"
+                return 'URI="' + _proxy_url(proxy_path, target, referer) + '"'
             rewritten.append(re.sub(r'URI="([^"]+)"', replace_uri, line))
             continue
         absolute = urljoin(playlist_url, stripped)
