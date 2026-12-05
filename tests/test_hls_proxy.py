@@ -1,7 +1,7 @@
 import unittest
-from urllib.parse import unquote, urlparse, parse_qs
+from urllib.parse import unquote
 
-from src.main import _rewrite_playlist
+from src.main import _normalize_hls_playlist, _rewrite_playlist
 
 
 class HlsPlaylistRewriteTests(unittest.TestCase):
@@ -41,6 +41,16 @@ class HlsPlaylistRewriteTests(unittest.TestCase):
         key_line = rewritten.splitlines()[1]
         encoded = key_line.split('URI="/proxy_segment?url=', 1)[1].split("&referer=", 1)[0]
         self.assertEqual(unquote(encoded), "https://cdn.example.net/keys/key.bin")
+
+    def test_manifest_bom_and_whitespace_are_normalized(self):
+        self.assertEqual(
+            _normalize_hls_playlist("\ufeff  \n#EXTM3U\n#EXTINF:5,\nsegment.ts"),
+            "#EXTM3U\n#EXTINF:5,\nsegment.ts",
+        )
+
+    def test_non_playlist_body_is_rejected(self):
+        self.assertIsNone(_normalize_hls_playlist("<html>Access denied</html>"))
+        self.assertIsNone(_normalize_hls_playlist('{"error":"blocked"}'))
 
 
 if __name__ == "__main__":
