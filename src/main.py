@@ -53,6 +53,14 @@ def _proxy_url(path: str, target: str, referer: str) -> str:
     )
 
 
+def _normalize_hls_playlist(body: str) -> str | None:
+    """Remove a UTF-8 BOM/leading whitespace and reject non-HLS responses."""
+    normalized = (body or "").lstrip("\\ufeff\\u200b \\t\\r\\n")
+    if not normalized.startswith("#EXTM3U"):
+        return None
+    return normalized
+
+
 def _rewrite_playlist(playlist: str, playlist_url: str, referer: str) -> str:
     """Rewrite every URI in an HLS playlist against the final playlist URL."""
     rewritten = []
@@ -88,7 +96,6 @@ async def proxy_m3u8(url: str, referer: str):
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(url, headers=headers)
         content_type = response.headers.get("content-type", "").split(";")[0].lower()
-        body_start = response.content.lstrip()[:32].upper()
         if response.status_code >= 400:
             return Response(
                 content=response.content,
@@ -96,24 +103,31 @@ async def proxy_m3u8(url: str, referer: str):
                 media_type=content_type or "text/plain",
                 headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
             )
-        is_playlist = (
-            "mpegurl" in content_type
-            or "m3u8" in content_type
-            or body_start.startswith(b"#EXTM3U")
-        )
-        if not is_playlist:
-            return Response(
-                content=response.content,
-                status_code=response.status_code,
-                media_type=content_type or "application/octet-stream",
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Cache-Control": "no-cache",
-                    "Access-Control-Allow-Origin": "*",
-                },
+
+        playlist_text = _normalize_hls_playlist(response.text)
+        if playlist_text is None:
+            preview = response.text[:180].replace("\\r", " ").replace("\\n", " ")
+            upstream_host = urlparse(str(response.url)).netloc
+            print(
+                "[HLS] Rejected non-playlist response "
+                f"from {upstream_host}; content-type={content_type or 'unknown'}; "
+                f"preview={preview!r}"
             )
+            return Response(
+                content={
+                    "detail": "Upstream returned HTTP success but not a valid HLS playlist.",
+                    "upstream_status": response.status_code,
+                    "upstream_content_type": content_type or "unknown",
+                    "upstream_host": upstream_host,
+                    "body_preview": preview,
+                }.__str__(),
+                status_code=502,
+                media_type="application/json",
+                headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
+            )
+
         final_playlist_url = str(response.url)
-        rewritten = _rewrite_playlist(response.text, final_playlist_url, referer)
+        rewritten = _rewrite_playlist(playlist_text, final_playlist_url, referer)
         return Response(
             content=rewritten,
             media_type="application/vnd.apple.mpegurl",
