@@ -8,7 +8,8 @@ from src.config import HEADERS
 
 import httpx
 import os
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
+import re
 
 
 app = FastAPI(title="Kuhi API", version="2.0")
@@ -42,141 +43,92 @@ def _norm_url(url: str) -> str | None:
     return None
 
 
+def _proxy_url(path: str, target: str, referer: str) -> str:
+    return (
+        path
+        + "?url="
+        + quote(target, safe="")
+        + "&referer="
+        + quote(referer, safe="")
+    )
+
+
+def _rewrite_playlist(playlist: str, playlist_url: str, referer: str) -> str:
+    """Rewrite every URI in an HLS playlist against the final playlist URL."""
+    rewritten = []
+    for line in playlist.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            rewritten.append(line)
+            continue
+        if stripped.startswith("#"):
+            def replace_uri(match):
+                target = urljoin(playlist_url, match.group(1))
+                return 'URI="' + _proxy_url("/proxy_segment", target, referer) + '"'
+            rewritten.append(re.sub(r'URI="([^"]+)"', replace_uri, line))
+            continue
+        absolute = urljoin(playlist_url, stripped)
+        path = urlparse(absolute).path.lower()
+        proxy_path = "/proxy_m3u8" if path.endswith((".m3u8", ".m3u")) else "/proxy_segment"
+        rewritten.append(_proxy_url(proxy_path, absolute, referer))
+    return "\n".join(rewritten) + "\n"
+
+
 @app.get("/proxy_m3u8")
 async def proxy_m3u8(url: str, referer: str):
     url = _norm_url(url)
-
     if not url:
         return Response(
             content='{"detail":"bad proxy url"}',
             status_code=400,
             media_type="application/json",
         )
-
     try:
-        async with httpx.AsyncClient(
-            timeout=30.0,
-            follow_redirects=True,
-        ) as client:
-
-            headers = HEADERS.copy()
-            headers["Referer"] = referer
-
+        headers = {**HEADERS, "Referer": referer}
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
             response = await client.get(url, headers=headers)
-
-            content_type = response.headers.get(
-                "content-type",
-                "application/vnd.apple.mpegurl",
-            )
-
-            text = response.text.strip()
-
-            if text.startswith("Found. Redirecting to "):
-                redirected_url = text[
-                    len("Found. Redirecting to "):
-                ].strip()
-
-                redirected_url = _norm_url(redirected_url)
-
-                if redirected_url:
-                    response = await client.get(
-                        redirected_url,
-                        headers=headers,
-                        follow_redirects=True,
-                    )
-
-                    content_type = response.headers.get(
-                        "content-type",
-                        "application/octet-stream",
-                    )
-
-            if (
-                "mpegurl" not in content_type.lower()
-                and "m3u8" not in content_type.lower()
-            ):
-                return Response(
-                    content=response.content,
-                    status_code=response.status_code,
-                    media_type=content_type.split(";")[0],
-                    headers={
-                        "Accept-Ranges": "bytes",
-                        "Cache-Control": "no-cache",
-                        "Access-Control-Allow-Origin": "*",
-                    },
-                )
-
-            playlist = response.text
-            rewritten_lines = []
-
-            for line in playlist.splitlines():
-                stripped = line.strip()
-
-                if not stripped:
-                    rewritten_lines.append(line)
-                    continue
-
-                if stripped.startswith("#"):
-                    if 'URI="' in line:
-                        try:
-                            start = line.index('URI="') + 5
-                            end = line.index('"', start)
-                            original_uri = line[start:end]
-                            absolute_uri = urljoin(url, original_uri)
-
-                            proxied_uri = (
-                                "/proxy_m3u8?url="
-                                + quote(absolute_uri, safe="")
-                                + "&referer="
-                                + quote(referer, safe="")
-                            )
-
-                            line = (
-                                line[:start]
-                                + proxied_uri
-                                + line[end:]
-                            )
-                        except Exception:
-                            pass
-
-                    rewritten_lines.append(line)
-                    continue
-
-                absolute_url = urljoin(url, stripped)
-                lower_url = absolute_url.lower()
-
-                if ".m3u8" in lower_url or ".m3u" in lower_url:
-                    proxied = (
-                        "/proxy_m3u8?url="
-                        + quote(absolute_url, safe="")
-                        + "&referer="
-                        + quote(referer, safe="")
-                    )
-                else:
-                    proxied = (
-                        "/proxy_segment?url="
-                        + quote(absolute_url, safe="")
-                        + "&referer="
-                        + quote(referer, safe="")
-                    )
-
-                rewritten_lines.append(proxied)
-
+        content_type = response.headers.get("content-type", "").split(";")[0].lower()
+        body_start = response.content.lstrip()[:32].upper()
+        if response.status_code >= 400:
             return Response(
-                content="\n".join(rewritten_lines),
-                media_type="application/vnd.apple.mpegurl",
+                content=response.content,
+                status_code=response.status_code,
+                media_type=content_type or "text/plain",
+                headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
+            )
+        is_playlist = (
+            "mpegurl" in content_type
+            or "m3u8" in content_type
+            or body_start.startswith(b"#EXTM3U")
+        )
+        if not is_playlist:
+            return Response(
+                content=response.content,
+                status_code=response.status_code,
+                media_type=content_type or "application/octet-stream",
                 headers={
+                    "Accept-Ranges": "bytes",
                     "Cache-Control": "no-cache",
                     "Access-Control-Allow-Origin": "*",
                 },
             )
-
-    except Exception as e:
+        final_playlist_url = str(response.url)
+        rewritten = _rewrite_playlist(response.text, final_playlist_url, referer)
         return Response(
-            content=(
-                '{"detail":"proxy m3u8 error: '
-                + str(e).replace('"', "'")
-                + '"}'
-            ),
+            content=rewritten,
+            media_type="application/vnd.apple.mpegurl",
+            headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
+        )
+    except httpx.TimeoutException:
+        return Response(
+            content='{"detail":"upstream playlist request timed out"}',
+            status_code=504,
+            media_type="application/json",
+        )
+    except httpx.HTTPError as e:
+        return Response(
+            content='{"detail":"upstream playlist request failed: '
+            + str(e).replace('"', "'") + '"}',
             status_code=502,
             media_type="application/json",
         )
@@ -185,117 +137,41 @@ async def proxy_m3u8(url: str, referer: str):
 @app.get("/proxy_segment")
 async def proxy_segment(url: str, referer: str):
     url = _norm_url(url)
-
     if not url:
         return Response(
             content='{"detail":"bad proxy url"}',
             status_code=400,
             media_type="application/json",
         )
-
     try:
-        async with httpx.AsyncClient(
-            timeout=60.0,
-            follow_redirects=False,
-        ) as client:
-
-            headers = HEADERS.copy()
-            headers["Referer"] = referer
-
-            response = await client.get(
-                url,
-                headers=headers,
-            )
-
-            content_type = response.headers.get(
-                "content-type",
-                "application/octet-stream",
-            )
-
-            if response.status_code in (
-                301,
-                302,
-                303,
-                307,
-                308,
-            ):
-                location = response.headers.get("location")
-
-                if location:
-                    redirected_url = _norm_url(location)
-
-                    if redirected_url:
-                        response = await client.get(
-                            redirected_url,
-                            headers=headers,
-                            follow_redirects=True,
-                        )
-
-                        content_type = response.headers.get(
-                            "content-type",
-                            "application/octet-stream",
-                        )
-
-            else:
-                if (
-                    "text" in content_type.lower()
-                    or "html" in content_type.lower()
-                    or content_type == "application/octet-stream"
-                ):
-                    try:
-                        text = response.content.decode(
-                            "utf-8",
-                            errors="ignore",
-                        ).strip()
-
-                        prefix = "Found. Redirecting to "
-
-                        if text.startswith(prefix):
-                            redirected_url = text[
-                                len(prefix):
-                            ].strip()
-
-                            redirected_url = _norm_url(
-                                redirected_url
-                            )
-
-                            if redirected_url:
-                                response = await client.get(
-                                    redirected_url,
-                                    headers=headers,
-                                    follow_redirects=True,
-                                )
-
-                                content_type = response.headers.get(
-                                    "content-type",
-                                    "application/octet-stream",
-                                )
-                    except Exception:
-                        pass
-
-            media_type = content_type.split(";")[0].strip()
-
-            if not media_type:
-                media_type = "application/octet-stream"
-
-            return Response(
-                content=response.content,
-                status_code=response.status_code,
-                media_type=media_type,
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Cache-Control": "no-cache",
-                    "Access-Control-Allow-Origin": "*",
-                },
-            )
-
-    except Exception as e:
+        headers = {**HEADERS, "Referer": referer}
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+            response = await client.get(url, headers=headers)
+        content_type = response.headers.get("content-type", "application/octet-stream")
+        media_type = content_type.split(";")[0].strip() or "application/octet-stream"
+        response_headers = {
+            "Cache-Control": "no-cache",
+            "Access-Control-Allow-Origin": "*",
+        }
+        for header in ("Accept-Ranges", "Content-Range"):
+            if header in response.headers:
+                response_headers[header] = response.headers[header]
         return Response(
-            content=(
-                '{"detail":"proxy error: '
-                + str(e).replace('"', "'")
-                + '"}'
-            ),
+            content=response.content,
+            status_code=response.status_code,
+            media_type=media_type,
+            headers=response_headers,
+        )
+    except httpx.TimeoutException:
+        return Response(
+            content='{"detail":"upstream segment request timed out"}',
+            status_code=504,
+            media_type="application/json",
+        )
+    except httpx.HTTPError as e:
+        return Response(
+            content='{"detail":"upstream segment request failed: '
+            + str(e).replace('"', "'") + '"}',
             status_code=502,
             media_type="application/json",
         )
@@ -523,7 +399,21 @@ async function loadStream() {
                     Hls.Events.ERROR,
                     function(event, data) {
                         console.error("HLS error:", data);
-                        setStatus("HLS playback error.");
+                        const detail = data && data.details ? data.details : "unknown";
+                        const responseCode = data && data.response && data.response.code
+                            ? " (HTTP " + data.response.code + ")"
+                            : "";
+                        setStatus("HLS error: " + detail + responseCode);
+                        if (data && data.fatal) {
+                            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                                hls.startLoad();
+                            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                                hls.recoverMediaError();
+                            } else {
+                                hls.destroy();
+                                hls = null;
+                            }
+                        }
                     }
                 );
             } else if (
