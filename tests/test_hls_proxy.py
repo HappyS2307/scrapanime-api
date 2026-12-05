@@ -45,3 +45,15 @@ class HlsPlaylistRewriteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_manifest_bom_and_whitespace_are_normalized(self):
+        from src.main import _normalize_hls_playlist
+        self.assertEqual(
+            _normalize_hls_playlist("\\ufeff  \\n#EXTM3U\\n#EXTINF:5,\\nsegment.ts"),
+            "#EXTM3U\\n#EXTINF:5,\\nsegment.ts",
+        )
+
+    def test_non_playlist_body_is_rejected(self):
+        from src.main import _normalize_hls_playlist
+        self.assertIsNone(_normalize_hls_playlist("<html>Access denied</html>"))
+        self.assertIsNone(_normalize_hls_playlist('{"error":"blocked"}'))
