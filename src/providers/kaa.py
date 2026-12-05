@@ -4,7 +4,7 @@ import re
 
 from src.providers import _cache
 from src.providers._http import UA, fetch_json, fetch_response
-from src.providers._match import build_titles, dice_coeff, episode_meta, expected_count
+from src.providers._match import (\n    build_titles, dice_coeff, episode_meta, expected_count, get_prequel_offset,\n)
 from src.providers._media import build_ctx
 
 NAME = "kaa"
@@ -206,6 +206,38 @@ def _norm_num(num):
     return num
 
 
+def _map_source_episodes(ep_map: list, expected: int | None, offset: int) -> list:
+    """Return (local episode, provider episode) pairs without guessing.
+
+    Some catalogues expose a sequel as a franchise-wide episode range while
+    others expose each season starting at episode 1. Use the AniList prequel
+    offset only when the provider actually has coverage in that offset range.
+    """
+    valid = []
+    for item in ep_map or []:
+        number = _norm_num((item or {}).get("number"))
+        if isinstance(number, (int, float)) and not isinstance(number, bool) and number >= 1:
+            valid.append((int(number), item))
+
+    use_offset = False
+    if expected and offset > 0:
+        local_hits = sum(1 for number, _ in valid if 1 <= number <= expected)
+        offset_hits = sum(1 for number, _ in valid if offset < number <= offset + expected)
+        has_later_numbers = any(number > expected for number, _ in valid)
+        use_offset = offset_hits > 0 and (
+            offset_hits > local_hits
+            or (offset_hits == local_hits and has_later_numbers)
+        )
+
+    mapped = []
+    for source_number, item in valid:
+        local_number = source_number - offset if use_offset else source_number
+        if local_number >= 1 and (not expected or local_number <= expected):
+            mapped.append((local_number, source_number, item))
+    mapped.sort(key=lambda row: row[0])
+    return mapped
+
+
 async def get_episodes(anilist_id: int, ctx: dict | None = None) -> dict:
     ctx = ctx or await build_ctx(anilist_id)
     media = ctx["media"]
@@ -221,14 +253,14 @@ async def get_episodes(anilist_id: int, ctx: dict | None = None) -> dict:
         raise RuntimeError(f"KAA: no episodes found for AniList {anilist_id} (slug: {series['slug']})")
 
     expected = expected_count(media, ctx.get("anizip"))
+    offset = await get_prequel_offset(anilist_id)
+    mapped_episodes = _map_source_episodes(ep_map, expected, offset)
+    if not mapped_episodes:
+        raise RuntimeError(f"KAA: no safely mapped episodes for AniList {anilist_id}")
+    episode_offset = offset if any(source_num != local_num for local_num, source_num, _ in mapped_episodes) else 0
     sub, dub = [], []
 
-    for ep in ep_map:
-        num = _norm_num(ep.get("number"))
-        if not isinstance(num, (int, float)) or isinstance(num, bool) or not num >= 1:
-            continue
-        if expected and num > expected:
-            continue
+    for num, source_num, ep in mapped_episodes:
         meta = episode_meta(num, ctx)
         base = {
             "number": num,
@@ -239,7 +271,7 @@ async def get_episodes(anilist_id: int, ctx: dict | None = None) -> dict:
             "description": meta["description"],
             "image": meta["image"],
             "airDate": meta["airDate"],
-            "sourceNumber": num,
+            "sourceNumber": source_num,
         }
         sub.append({"id": f"watch/{NAME}/{anilist_id}/sub/{NAME}-{num}", **base, "audio": "sub"})
         if has_dub:
@@ -252,7 +284,7 @@ async def get_episodes(anilist_id: int, ctx: dict | None = None) -> dict:
             "source": NAME,
             "matchScore": round(series["score"], 3),
             "numbering": "standard",
-            "episodeOffset": 0,
+            "episodeOffset": episode_offset,
         },
         "episodes": {"sub": sub, "dub": dub},
     }
@@ -269,11 +301,16 @@ async def watch(anilist_id: int, audio: str, ep: int, ctx: dict | None = None) -
         raise RuntimeError(f"KAA: no English dub for AniList {anilist_id}")
 
     ep_map = await build_ep_map(series["slug"], show_info)
+    media = ctx["media"]
+    expected = expected_count(media, ctx.get("anizip"))
+    offset = await get_prequel_offset(anilist_id)
+    mapped_episodes = _map_source_episodes(ep_map, expected, offset)
     try:
         target = int(ep)
     except (TypeError, ValueError):
         target = None
-    found = next((e for e in ep_map if e.get("number") == target), None)
+    found_row = next((row for row in mapped_episodes if row[0] == target), None)
+    found = found_row[2] if found_row else None
     if not found:
         raise RuntimeError(f"KAA: episode {ep} not found for AniList {anilist_id}")
 
