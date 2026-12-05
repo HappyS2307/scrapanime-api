@@ -125,11 +125,17 @@ async def find_top_slugs(titles: list, search_fn, n: int = 6) -> list:
 def _prequel_offset(relations, depth: int = 0) -> int:
     if not relations or depth > 5:
         return 0
-    for e in (relations.get("edges") or []):
-        node = e.get("node") or {}
-        if e.get("relationType") == "PREQUEL" and node.get("type") == "ANIME" and (node.get("episodes") or 0) >= 5:
-            return (node.get("episodes") or 0) + _prequel_offset(node.get("relations"), depth + 1)
-    return 0
+    # A sequel can have a chain of multiple PREQUEL entries. Sum the valid
+    # predecessor lengths instead of returning whichever edge appears first.
+    total = 0
+    for edge in (relations.get("edges") or []):
+        node = edge.get("node") or {}
+        if (edge.get("relationType") == "PREQUEL"
+                and node.get("type") == "ANIME"
+                and isinstance(node.get("episodes"), int)
+                and node["episodes"] >= 5):
+            total += node["episodes"] + _prequel_offset(node.get("relations"), depth + 1)
+    return total
 
 
 async def get_prequel_offset(anilist_id: int) -> int:
@@ -164,16 +170,21 @@ def build_titles(media: dict | None, anizip: dict | None) -> list:
 
 
 def expected_count(media: dict | None, anizip: dict | None):
+    # AniList's episode count belongs to the exact media/season ID being
+    # resolved. AniZip may expose franchise-wide or differently grouped keys;
+    # taking max() can inflate a season's count and shift episode mapping.
+    media_count = (media or {}).get("episodes")
+    if isinstance(media_count, int) and media_count > 0:
+        return media_count
+
     counts = []
-    if isinstance((media or {}).get("episodes"), int):
-        counts.append(media["episodes"])
-    for k in ((anizip or {}).get("episodes") or {}).keys():
+    for key in ((anizip or {}).get("episodes") or {}).keys():
         try:
-            v = int(k)
-            if v > 0:
-                counts.append(v)
+            value = int(key)
+            if value > 0:
+                counts.append(value)
         except (TypeError, ValueError):
-            pass
+            continue
     return max(counts) if counts else None
 
 
@@ -207,8 +218,18 @@ async def select_series(candidates: list, scrape_fn, expected, status, offset, m
         local_hits = len([x for x in nums if 1 <= x <= expected]) if expected else len(nums)
         offset_hits = (len([x for x in nums if offset < x <= offset + expected])
                        if expected and offset else 0)
-        mode = "offset" if offset_hits > local_hits else "local"
-        hits = max(local_hits, offset_hits)
+        # If a sequel's predecessor length is known and the provider exposes
+        # a franchise-wide episode list, equal local/offset coverage is not
+        # evidence for local numbering. Prefer the offset when the catalogue
+        # actually contains entries beyond this season's local episode range.
+        has_later_numbers = bool(expected and any(
+            isinstance(x, (int, float)) and x > expected for x in nums
+        ))
+        mode = ("offset" if offset and offset_hits > 0
+                and (offset_hits > local_hits or
+                     (offset_hits == local_hits and has_later_numbers))
+                else "local")
+        hits = offset_hits if mode == "offset" else local_hits
         count_score = 1.0
         if expected and expected >= 6:
             needed = -(-expected * 9 // 10) if status == "FINISHED" else max(1, expected - 3)

@@ -286,7 +286,7 @@ _ORDINAL_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
 
 
 def _ordinal(value) -> int:
-    m = re.search(r"\b(?:part|special|chapter)\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b",
+    m = re.search(r"\b(?:season|part|cour|arc|special|chapter)\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b",
                   str(value or ""), re.IGNORECASE)
     if not m:
         return 0
@@ -295,7 +295,6 @@ def _ordinal(value) -> int:
         return int(word)
     except ValueError:
         return _ORDINAL_WORDS.get(word, 0)
-
 
 def _align_episodes(source_episodes: list, media: dict, expected) -> list:
     if not expected or len(source_episodes) <= expected:
