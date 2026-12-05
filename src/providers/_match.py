@@ -218,8 +218,18 @@ async def select_series(candidates: list, scrape_fn, expected, status, offset, m
         local_hits = len([x for x in nums if 1 <= x <= expected]) if expected else len(nums)
         offset_hits = (len([x for x in nums if offset < x <= offset + expected])
                        if expected and offset else 0)
-        mode = "offset" if offset_hits > local_hits else "local"
-        hits = max(local_hits, offset_hits)
+        # If a sequel's predecessor length is known and the provider exposes
+        # a franchise-wide episode list, equal local/offset coverage is not
+        # evidence for local numbering. Prefer the offset when the catalogue
+        # actually contains entries beyond this season's local episode range.
+        has_later_numbers = bool(expected and any(
+            isinstance(x, (int, float)) and x > expected for x in nums
+        ))
+        mode = ("offset" if offset and offset_hits > 0
+                and (offset_hits > local_hits or
+                     (offset_hits == local_hits and has_later_numbers))
+                else "local")
+        hits = offset_hits if mode == "offset" else local_hits
         count_score = 1.0
         if expected and expected >= 6:
             needed = -(-expected * 9 // 10) if status == "FINISHED" else max(1, expected - 3)
