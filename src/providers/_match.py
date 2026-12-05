@@ -215,7 +215,24 @@ async def select_series(candidates: list, scrape_fn, expected, status, offset, m
             count_score = 1.0 if hits >= needed else (hits / needed if needed else 0)
         return {**cand, "episodes": episodes, "mode": mode,
                 "score": cand["score"] * 0.7 + count_score * 0.3}
+    # Episode-count coverage must never compensate for a weak title match.
+    # Otherwise a similarly named sequel with many episodes can outrank the
+    # correct series and silently map the requested AniList ID to wrong video.
+    candidates = [
+        cand for cand in (candidates or [])
+        if isinstance(cand, dict)
+        and isinstance(cand.get("score"), (int, float))
+        and cand["score"] >= 0.65
+    ]
+    if not candidates:
+        return None
+
     scored = [r for r in await asyncio.gather(*[_score(c) for c in candidates]) if r]
-    viable = [r for r in scored if r["episodes"] and r["score"] >= min_score]
+    viable = [r for r in scored if r["episodes"] and r["score"] >= max(min_score, 0.70)]
     viable.sort(key=lambda x: x["score"], reverse=True)
+
+    # Fail closed when two different catalog entries are nearly tied. Returning
+    # no match is safer than playing a different season/series under this ID.
+    if len(viable) > 1 and viable[0]["score"] - viable[1]["score"] < 0.035:
+        return None
     return viable[0] if viable else None
