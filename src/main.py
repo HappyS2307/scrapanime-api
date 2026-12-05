@@ -403,170 +403,236 @@ pre {
 
 <script>
 let hls = null;
+let playbackTimer = null;
+let activeStreamIndex = -1;
+let streamCandidates = [];
+let fallbackInProgress = false;
+let fragmentErrors = 0;
 
 function setStatus(text) {
     document.getElementById("status").textContent = text;
 }
 
-async function loadStream() {
-    const animeId = document.getElementById("animeId").value;
-    const episode = document.getElementById("episode").value;
-    const type = document.getElementById("type").value;
-
-    const video = document.getElementById("video");
-    const embedPlayer = document.getElementById("embedPlayer");
-    const output = document.getElementById("output");
-
-    setStatus("Extracting stream...");
-    output.textContent = "";
-
+function clearPlayback() {
+    if (playbackTimer) {
+        clearTimeout(playbackTimer);
+        playbackTimer = null;
+    }
     if (hls) {
         hls.destroy();
         hls = null;
     }
+}
 
+function showEmbed(url) {
+    const video = document.getElementById("video");
+    const frame = document.getElementById("embedPlayer");
+    clearPlayback();
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    video.style.display = "none";
+    frame.src = url;
+    frame.style.display = "block";
+    setStatus("HLS failed before playback. Switched to provider's embedded player.");
+}
+
+function tryNextStream(reason) {
+    if (fallbackInProgress) return;
+    fallbackInProgress = true;
+    clearPlayback();
+
+    const current = streamCandidates[activeStreamIndex];
+    if (current && current.embed) {
+        showEmbed(current.embed);
+        return;
+    }
+
+    for (let i = activeStreamIndex + 1; i < streamCandidates.length; i++) {
+        const candidate = streamCandidates[i];
+        if (candidate && candidate.url) {
+            activeStreamIndex = i;
+            fallbackInProgress = false;
+            startStream(candidate);
+            return;
+        }
+    }
+
+    const embed = streamCandidates.find(s => s && s.embed);
+    if (embed) {
+        showEmbed(embed.embed);
+        return;
+    }
+    setStatus("Playback failed: " + reason + ". No working fallback source was returned.");
+}
+
+function startStream(stream) {
+    const video = document.getElementById("video");
+    const frame = document.getElementById("embedPlayer");
+    const url = String(stream.url || "");
+    const kind = String(stream.type || "").toLowerCase();
+    const referer = stream.referer || "https://www.animegg.org/";
+
+    fallbackInProgress = false;
+    fragmentErrors = 0;
+    clearPlayback();
+    frame.style.display = "none";
+    frame.removeAttribute("src");
     video.style.display = "block";
-    embedPlayer.style.display = "none";
-    embedPlayer.removeAttribute("src");
+    video.pause();
     video.removeAttribute("src");
     video.load();
 
+    if (kind === "embed") {
+        video.style.display = "none";
+        frame.src = url;
+        frame.style.display = "block";
+        setStatus("Embedded player loaded. Press play inside the player.");
+        return;
+    }
+
+    if (kind === "hls" || url.toLowerCase().includes(".m3u8")) {
+        const proxyUrl = "/proxy_m3u8?url=" + encodeURIComponent(url)
+            + "&referer=" + encodeURIComponent(referer);
+
+        if (window.Hls && Hls.isSupported()) {
+            const instance = new Hls({
+                enableWorker: true,
+                maxBufferLength: 20,
+                maxMaxBufferLength: 40,
+                manifestLoadingMaxRetry: 2,
+                levelLoadingMaxRetry: 2,
+                fragLoadingMaxRetry: 2,
+                fragLoadingRetryDelay: 500,
+                fragLoadingMaxRetryTimeout: 4000
+            });
+            hls = instance;
+            instance.attachMedia(video);
+            instance.loadSource(proxyUrl);
+
+            instance.on(Hls.Events.MANIFEST_PARSED, function() {
+                setStatus("Playlist loaded. Waiting for video data...");
+                playbackTimer = setTimeout(function() {
+                    if (video.paused || video.readyState < 2) {
+                        tryNextStream("no video frame received within 15 seconds");
+                    }
+                }, 15000);
+            });
+            instance.on(Hls.Events.FRAG_LOADED, function() {
+                setStatus("Video segments received. Waiting for playback...");
+            });
+            instance.on(Hls.Events.ERROR, function(event, data) {
+                console.error("HLS playback diagnostic:", {
+                    type: data && data.type,
+                    details: data && data.details,
+                    fatal: data && data.fatal,
+                    responseCode: data && data.response && data.response.code,
+                    url: data && data.frag && data.frag.url
+                });
+                if (data && data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR) {
+                    fragmentErrors += 1;
+                }
+                if (data && data.fatal) {
+                    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                        instance.recoverMediaError();
+                    } else {
+                        tryNextStream((data.details || data.type || "fatal HLS error"));
+                    }
+                } else if (fragmentErrors >= 3) {
+                    tryNextStream("repeated fragment load errors");
+                }
+            });
+        } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+            video.src = proxyUrl;
+            playbackTimer = setTimeout(function() {
+                if (video.paused || video.readyState < 2) {
+                    tryNextStream("native HLS did not start");
+                }
+            }, 15000);
+        } else {
+            tryNextStream("HLS is not supported by this browser");
+        }
+        return;
+    }
+
+    if (kind === "mp4" || url.toLowerCase().includes(".mp4")) {
+        video.src = "/proxy_segment?url=" + encodeURIComponent(url)
+            + "&referer=" + encodeURIComponent(referer);
+        video.load();
+        setStatus("MP4 source loaded. Waiting for playback...");
+        return;
+    }
+
+    tryNextStream("unsupported stream type: " + kind);
+}
+
+document.addEventListener("DOMContentLoaded", function() {
+    const video = document.getElementById("video");
+    video.addEventListener("playing", function() {
+        if (playbackTimer) {
+            clearTimeout(playbackTimer);
+            playbackTimer = null;
+        }
+        setStatus("Playing successfully.");
+    });
+    video.addEventListener("error", function() {
+        const error = video.error;
+        const code = error ? error.code : "unknown";
+        tryNextStream("HTML video error " + code);
+    });
+});
+
+async function loadStream() {
+    const animeId = document.getElementById("animeId").value.trim();
+    const episode = document.getElementById("episode").value.trim();
+    const type = document.getElementById("type").value;
+    const output = document.getElementById("output");
+
+    if (!animeId || !episode || Number(episode) < 1) {
+        setStatus("Enter a valid AniList ID and episode number.");
+        return;
+    }
+
+    clearPlayback();
+    activeStreamIndex = -1;
+    streamCandidates = [];
+    fallbackInProgress = false;
+    document.getElementById("video").style.display = "block";
+    document.getElementById("embedPlayer").style.display = "none";
+    document.getElementById("embedPlayer").removeAttribute("src");
+    output.textContent = "";
+    setStatus("Extracting streams...");
+
     try {
-        const response = await fetch(
-            "/anime/extract/"
-            + animeId
-            + "?e="
-            + episode
-            + "&type="
-            + type
-        );
-
+        const response = await fetch("/anime/extract/" + encodeURIComponent(animeId)
+            + "?e=" + encodeURIComponent(episode) + "&type=" + encodeURIComponent(type));
         const data = await response.json();
-
         output.textContent = JSON.stringify(data, null, 2);
 
-        if (!data.streams || data.streams.length === 0) {
-            setStatus("No streams found.");
+        if (!response.ok) {
+            setStatus("Extraction failed (" + response.status + "): "
+                + (data.detail || "No stream returned."));
             return;
         }
 
-        let stream = data.streams.find(s => s.isActive);
-
-        if (!stream) {
-            stream = data.streams.find(s => s.type === "hls");
-        }
-
-        if (!stream) {
-            stream = data.streams.find(s => s.type === "mp4");
-        }
-
-        if (!stream) {
-            stream = data.streams[0];
-        }
-
-        if (!stream.url) {
-            setStatus("Stream URL missing.");
+        const streams = Array.isArray(data.streams) ? data.streams : [];
+        if (!streams.length) {
+            setStatus("No streams found for this episode/audio.");
             return;
         }
 
-        const streamUrl = stream.url;
-        const referer = stream.referer || "https://www.animegg.org/";
-
-        if (
-            stream.type === "hls"
-            || streamUrl.toLowerCase().includes(".m3u8")
-        ) {
-            const proxyUrl =
-                "/proxy_m3u8?url="
-                + encodeURIComponent(streamUrl)
-                + "&referer="
-                + encodeURIComponent(referer);
-
-            if (Hls.isSupported()) {
-                hls = new Hls();
-
-                hls.loadSource(proxyUrl);
-                hls.attachMedia(video);
-
-                hls.on(
-                    Hls.Events.MANIFEST_PARSED,
-                    function() {
-                        setStatus("HLS stream ready.");
-                    }
-                );
-
-                hls.on(
-                    Hls.Events.ERROR,
-                    function(event, data) {
-                        console.error("HLS error:", data);
-                        const detail = data && data.details ? data.details : "unknown";
-                        const responseCode = data && data.response && data.response.code
-                            ? " (HTTP " + data.response.code + ")"
-                            : "";
-                        setStatus("HLS error: " + detail + responseCode);
-                        if (data && data.fatal) {
-                            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                                hls.startLoad();
-                            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-                                hls.recoverMediaError();
-                            } else {
-                                hls.destroy();
-                                hls = null;
-                            }
-                        }
-                    }
-                );
-            } else if (
-                video.canPlayType(
-                    "application/vnd.apple.mpegurl"
-                )
-            ) {
-                video.src = proxyUrl;
-                setStatus("HLS stream ready.");
-            }
-
-            return;
-        }
-
-        if (
-            stream.type === "mp4"
-            || streamUrl.toLowerCase().includes(".mp4")
-        ) {
-            const proxyUrl =
-                "/proxy_segment?url="
-                + encodeURIComponent(streamUrl)
-                + "&referer="
-                + encodeURIComponent(referer);
-
-            video.src = proxyUrl;
-            video.load();
-
-            setStatus("MP4 stream ready.");
-            return;
-        }
-
-        if (stream.type === "embed") {
-            // Embed providers expose their own player page, not a raw media file.
-            // Render it in an iframe instead of assigning it to the HTML5 video element.
-            video.pause();
-            video.removeAttribute("src");
-            video.load();
-            video.style.display = "none";
-
-            embedPlayer.src = streamUrl;
-            embedPlayer.style.display = "block";
-
-            setStatus("Embed player loaded. Use the controls inside the player.");
-            return;
-        }
-
-        setStatus(
-            "Unsupported stream type: " + stream.type
-        );
-
+        // Try direct media first, then the same provider's embed, then other servers.
+        const selected = streams.find(s => s && s.isActive) || streams[0];
+        streamCandidates = [
+            selected,
+            ...streams.filter(s => s !== selected && s && s.type !== "embed"),
+            ...streams.filter(s => s && s.type === "embed")
+        ];
+        activeStreamIndex = 0;
+        startStream(streamCandidates[0]);
     } catch (error) {
         console.error(error);
-        setStatus("Failed to load stream.");
+        setStatus("Request failed: " + (error.message || "network error"));
     }
 }
 </script>
