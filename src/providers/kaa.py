@@ -4,7 +4,9 @@ import re
 
 from src.providers import _cache
 from src.providers._http import UA, fetch_json, fetch_response
-from src.providers._match import (\n    build_titles, dice_coeff, episode_meta, expected_count, get_prequel_offset,\n)
+from src.providers._match import (
+    build_titles, dice_coeff, episode_meta, expected_count, get_prequel_offset,
+)
 from src.providers._media import build_ctx
 
 NAME = "kaa"
