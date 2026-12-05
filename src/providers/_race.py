@@ -129,10 +129,11 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
     for name in RANKING:
         if name in by_name and name not in candidates:
             candidates.append(name)
-    # Sequential and bounded fallback avoids concurrent request fanout.
-    # Keep each extraction under the Workers Free subrequest budget. Start
-    # with the verified provider; use at most one fallback in the same request.
-    candidates = candidates[:2]
+    # Sequential fallback avoids concurrent request fanout. Two attempts were
+    # too restrictive: a single provider outage or stale catalogue match made
+    # otherwise-available episodes fail. Keep the fanout bounded, but allow
+    # several independent providers to be tried.
+    candidates = candidates[:4]
 
     timings = {}
     for name in candidates:
@@ -173,8 +174,10 @@ async def merged_episodes(anilist_id: int) -> dict | None:
     if not mods:
         return None
     ctx = await build_ctx(anilist_id)
-    # Episode aggregation is intentionally limited to three providers per invocation.
-    mods = mods[:3]
+    # Include more than the first three providers. Provider catalogues have
+    # different coverage, so early providers returning empty episode lists
+    # must not hide episodes available from later providers.
+    mods = mods[:6]
     results = await asyncio.gather(
         *[_episodes_one(mod, name, anilist_id, ctx) for name, mod in mods])
     merged = {name: data for name, data in results if data}
