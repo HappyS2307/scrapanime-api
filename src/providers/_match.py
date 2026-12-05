@@ -125,11 +125,17 @@ async def find_top_slugs(titles: list, search_fn, n: int = 6) -> list:
 def _prequel_offset(relations, depth: int = 0) -> int:
     if not relations or depth > 5:
         return 0
-    for e in (relations.get("edges") or []):
-        node = e.get("node") or {}
-        if e.get("relationType") == "PREQUEL" and node.get("type") == "ANIME" and (node.get("episodes") or 0) >= 5:
-            return (node.get("episodes") or 0) + _prequel_offset(node.get("relations"), depth + 1)
-    return 0
+    # A sequel can have a chain of multiple PREQUEL entries. Sum the valid
+    # predecessor lengths instead of returning whichever edge appears first.
+    total = 0
+    for edge in (relations.get("edges") or []):
+        node = edge.get("node") or {}
+        if (edge.get("relationType") == "PREQUEL"
+                and node.get("type") == "ANIME"
+                and isinstance(node.get("episodes"), int)
+                and node["episodes"] >= 5):
+            total += node["episodes"] + _prequel_offset(node.get("relations"), depth + 1)
+    return total
 
 
 async def get_prequel_offset(anilist_id: int) -> int:
@@ -164,16 +170,21 @@ def build_titles(media: dict | None, anizip: dict | None) -> list:
 
 
 def expected_count(media: dict | None, anizip: dict | None):
+    # AniList's episode count belongs to the exact media/season ID being
+    # resolved. AniZip may expose franchise-wide or differently grouped keys;
+    # taking max() can inflate a season's count and shift episode mapping.
+    media_count = (media or {}).get("episodes")
+    if isinstance(media_count, int) and media_count > 0:
+        return media_count
+
     counts = []
-    if isinstance((media or {}).get("episodes"), int):
-        counts.append(media["episodes"])
-    for k in ((anizip or {}).get("episodes") or {}).keys():
+    for key in ((anizip or {}).get("episodes") or {}).keys():
         try:
-            v = int(k)
-            if v > 0:
-                counts.append(v)
+            value = int(key)
+            if value > 0:
+                counts.append(value)
         except (TypeError, ValueError):
-            pass
+            continue
     return max(counts) if counts else None
 
 
