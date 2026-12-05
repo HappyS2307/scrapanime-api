@@ -10,6 +10,7 @@ import httpx
 import os
 from urllib.parse import quote, urljoin, urlparse
 import re
+import json
 
 
 app = FastAPI(title="Kuhi API", version="2.0")
@@ -55,7 +56,7 @@ def _proxy_url(path: str, target: str, referer: str) -> str:
 
 def _normalize_hls_playlist(body: str) -> str | None:
     """Remove a UTF-8 BOM/leading whitespace and reject non-HLS responses."""
-    normalized = (body or "").lstrip("\\ufeff\\u200b \\t\\r\\n")
+    normalized = (body or "").lstrip("\ufeff\u200b \t\r\n")
     if not normalized.startswith("#EXTM3U"):
         return None
     return normalized
@@ -114,13 +115,13 @@ async def proxy_m3u8(url: str, referer: str):
                 f"preview={preview!r}"
             )
             return Response(
-                content={
+                content=json.dumps({
                     "detail": "Upstream returned HTTP success but not a valid HLS playlist.",
                     "upstream_status": response.status_code,
                     "upstream_content_type": content_type or "unknown",
                     "upstream_host": upstream_host,
                     "body_preview": preview,
-                }.__str__(),
+                }),
                 status_code=502,
                 media_type="application/json",
                 headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
