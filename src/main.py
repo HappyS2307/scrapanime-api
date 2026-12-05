@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -83,6 +83,36 @@ def _rewrite_playlist(playlist: str, playlist_url: str, referer: str) -> str:
     return "\n".join(rewritten) + "\n"
 
 
+def _apply_single_byte_range(body: bytes, range_header: str | None):
+    """Satisfy a single byte-range request if the origin ignores Range."""
+    if not range_header:
+        return 200, body, None
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip(), re.IGNORECASE)
+    if not match or "," in range_header:
+        return 200, body, None
+
+    total = len(body)
+    first, last = match.groups()
+    if not first and not last:
+        return 200, body, None
+    if total == 0:
+        return 416, b"", f"bytes */{total}"
+
+    if not first:
+        suffix = int(last)
+        if suffix <= 0:
+            return 416, b"", f"bytes */{total}"
+        start, end = max(0, total - suffix), total - 1
+    else:
+        start = int(first)
+        end = int(last) if last else total - 1
+        if start >= total or end < start:
+            return 416, b"", f"bytes */{total}"
+        end = min(end, total - 1)
+
+    return 206, body[start:end + 1], f"bytes {start}-{end}/{total}"
+
+
 @app.get("/proxy_m3u8")
 async def proxy_m3u8(url: str, referer: str):
     url = _norm_url(url)
@@ -150,7 +180,7 @@ async def proxy_m3u8(url: str, referer: str):
 
 
 @app.get("/proxy_segment")
-async def proxy_segment(url: str, referer: str):
+async def proxy_segment(url: str, referer: str, request: Request):
     url = _norm_url(url)
     if not url:
         return Response(
@@ -159,21 +189,41 @@ async def proxy_segment(url: str, referer: str):
             media_type="application/json",
         )
     try:
-        headers = {**HEADERS, "Referer": referer}
+        headers = {**HEADERS, "Referer": referer, "Accept-Encoding": "identity"}
+        range_header = request.headers.get("range")
+        if range_header:
+            headers["Range"] = range_header
+        if request.headers.get("if-range"):
+            headers["If-Range"] = request.headers["if-range"]
+
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
             response = await client.get(url, headers=headers)
+
+        body = response.content
+        status_code = response.status_code
+        content_range = response.headers.get("content-range")
+        # Some media origins ignore Range and return HTTP 200 with the full
+        # resource. Slice it locally so hls.js receives the requested fragment.
+        if status_code == 200 and range_header:
+            status_code, body, content_range = _apply_single_byte_range(
+                body, range_header
+            )
+
         content_type = response.headers.get("content-type", "application/octet-stream")
         media_type = content_type.split(";")[0].strip() or "application/octet-stream"
         response_headers = {
             "Cache-Control": "no-cache",
             "Access-Control-Allow-Origin": "*",
+            "Accept-Ranges": response.headers.get("accept-ranges", "bytes"),
         }
-        for header in ("Accept-Ranges", "Content-Range"):
+        if content_range:
+            response_headers["Content-Range"] = content_range
+        for header in ("ETag", "Last-Modified"):
             if header in response.headers:
                 response_headers[header] = response.headers[header]
         return Response(
-            content=response.content,
-            status_code=response.status_code,
+            content=body,
+            status_code=status_code,
             media_type=media_type,
             headers=response_headers,
         )
@@ -190,7 +240,6 @@ async def proxy_segment(url: str, referer: str):
             status_code=502,
             media_type="application/json",
         )
-
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
