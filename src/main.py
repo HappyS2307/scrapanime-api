@@ -87,7 +87,7 @@ def _apply_single_byte_range(body: bytes, range_header: str | None):
     """Satisfy a single byte-range request if the origin ignores Range."""
     if not range_header:
         return 200, body, None
-    match = re.fullmatch(r"bytes=(\\d*)-(\\d*)", range_header.strip(), re.IGNORECASE)
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip(), re.IGNORECASE)
     if not match or "," in range_header:
         return 200, body, None
 
