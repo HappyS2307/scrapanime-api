@@ -104,15 +104,13 @@ def main():
     if parsed_segment.path != "/proxy_segment":
         raise RuntimeError(f"expected rewritten /proxy_segment URL, got {parsed_segment.path}")
     segment_url = BASE + segment_path if segment_path.startswith("/") else segment_path
-    segment_request = urllib.request.Request(segment_url, headers={
+    status, headers, sample = get(segment_path, headers={
         "User-Agent": "Mozilla/5.0",
         "Range": "bytes=0-65535",
     })
-    with urllib.request.urlopen(segment_request, timeout=TIMEOUT) as response:
-        sample = response.read(65536)
-        if response.status not in (200, 206) or not sample:
-            raise RuntimeError(f"proxied HLS segment failed: status={response.status}, bytes={len(sample)}")
-    print(f"PASS HLS playlist chain and first proxied segment status={response.status} bytes={len(sample)}")
+    if status not in (200, 206) or not sample:
+        raise RuntimeError(f"proxied HLS segment failed: status={status}, bytes={len(sample)}")
+    print(f"PASS HLS playlist chain and first proxied segment status={status} bytes={len(sample)}")
 
     # Lightweight burst against a metadata route; deliberately avoids
     # concurrent video extraction or large media downloads.
