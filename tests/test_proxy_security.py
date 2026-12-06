@@ -47,7 +47,7 @@ class ProxySecurityTests(unittest.TestCase):
         )
         self.assertEqual(target, "https://1.1.1.1:443/master.m3u8?token=x")
         self.assertEqual(authority, "cdn.example.com:443")
-        self.assertEqual(sni, b"cdn.example.com")
+        self.assertEqual(sni, "cdn.example.com")
 
     def test_rejects_local_and_private_literal_hosts(self):
         for host in ("localhost", "127.0.0.1", "10.0.0.1", "169.254.169.254"):
