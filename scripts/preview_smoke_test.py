@@ -53,9 +53,29 @@ def main():
 
     extract = check_json("/anime/extract/20?e=1")
     streams = extract.get("streams") or []
-    hls = next((item for item in streams if item.get("type") == "hls" and item.get("url")), None)
+    # Providers use both "hls" and "m3u8" for the same playlist format.
+    # Normalize type casing and accept a playlist URL as a reliable fallback
+    # because some adapters omit or mislabel the stream type.
+    hls = next((
+        item for item in streams
+        if isinstance(item, dict)
+        and item.get("url")
+        and (
+            str(item.get("type") or "").strip().lower() in ("hls", "m3u8")
+            or urllib.parse.urlsplit(str(item.get("url"))).path.lower().endswith((".m3u8", ".m3u"))
+        )
+    ), None)
     if not hls:
-        raise RuntimeError("episode extraction returned no HLS stream; cannot verify playback")
+        stream_types = [
+            {"type": item.get("type"), "server": item.get("server")}
+            for item in streams if isinstance(item, dict)
+        ]
+        raise RuntimeError(
+            "episode extraction returned no HLS playlist; "
+            f"provider={extract.get('provider')!r}; "
+            f"stream_count={len(streams)}; stream_types={stream_types[:12]!r}; "
+            f"response_keys={list(extract) if isinstance(extract, dict) else type(extract).__name__}"
+        )
     referer = hls.get("referer") or BASE + "/"
     proxy_query = urllib.parse.urlencode({"url": hls["url"], "referer": referer})
     playlist_path = "/proxy_m3u8?" + proxy_query
