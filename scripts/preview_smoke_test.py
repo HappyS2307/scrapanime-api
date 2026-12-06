@@ -137,10 +137,9 @@ def main():
         sizes = list(pool.map(probe, range(5)))
     print(f"PASS 5-way metadata burst elapsed={time.monotonic()-started:.2f}s sizes={sizes}")
 
-
-    if __name__ == "__main__":
-        try:
-            main()
-        except Exception as exc:
-            print(f"SMOKE TEST FAILED: {exc}", file=sys.stderr)
-            raise
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"SMOKE TEST FAILED: {exc}", file=sys.stderr)
+        raise
