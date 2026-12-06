@@ -15,6 +15,3 @@ dev = [
   "workers-py",
   "workers-runtime-sdk",
 ]
-
-[tool.vercel]
-entrypoint = "src.main:app"
