@@ -9,12 +9,19 @@ import urllib.request
 
 BASE = os.environ["API_BASE"].rstrip("/")
 TIMEOUT = 45
+DEFAULT_HEADERS = {"User-Agent": "ScrapAnime-SmokeTest/1.0"}
+BYPASS_SECRET = os.environ.get("VERCEL_AUTOMATION_BYPASS_SECRET", "").strip()
+if BYPASS_SECRET:
+    DEFAULT_HEADERS["x-vercel-protection-bypass"] = BYPASS_SECRET
 
 
 def get(path, timeout=TIMEOUT, headers=None):
-    request = urllib.request.Request(BASE + path, headers=headers or {"User-Agent": "ScrapAnime-SmokeTest/1.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.status, response.headers, response.read()
+    request = urllib.request.Request(BASE + path, headers={**DEFAULT_HEADERS, **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers, error.read()
 
 
 def check_json(path, required_key=None):
@@ -35,7 +42,9 @@ def check_json(path, required_key=None):
 
 
 def main():
-    check_json("/health")
+    health = check_json("/health", "status")
+    if health.get("status") != "ok":
+        raise RuntimeError(f"/health returned unexpected payload: {health!r}")
     search = check_json("/anime/search?query=naruto", "results")
     if not search["results"]:
         raise RuntimeError("search returned no Naruto results")
@@ -56,7 +65,10 @@ def main():
     for depth in range(3):
         status, headers, body = get(playlist_path)
         if status != 200 or b"#EXTM3U" not in body[:4096]:
-            raise RuntimeError(f"proxied HLS playlist failed at depth {depth}: status={status}")
+            raise RuntimeError(
+                f"proxied HLS playlist failed at depth {depth}: status={status}; "
+                f"content-type={headers.get('Content-Type', '')}; body={body[:240]!r}"
+            )
         lines = [line.strip() for line in body.decode("utf-8", "replace").splitlines() if line.strip()]
         candidates = [line for line in lines if not line.startswith("#")]
         if not candidates:
