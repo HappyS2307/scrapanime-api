@@ -39,18 +39,40 @@ def main():
     hls = next((item for item in streams if item.get("type") == "hls" and item.get("url")), None)
     if not hls:
         raise RuntimeError("episode extraction returned no HLS stream; cannot verify playback")
-    playlist_url = hls["url"]
-    if playlist_url.startswith("/"):
-        playlist_url = BASE + playlist_url
-    request = urllib.request.Request(playlist_url, headers={
+    referer = hls.get("referer") or BASE + "/"
+    proxy_query = urllib.parse.urlencode({"url": hls["url"], "referer": referer})
+    playlist_path = "/proxy_m3u8?" + proxy_query
+
+    # Follow up to three nested HLS playlists until a media segment is found.
+    segment_path = None
+    for depth in range(3):
+        status, headers, body = get(playlist_path)
+        if status != 200 or b"#EXTM3U" not in body[:4096]:
+            raise RuntimeError(f"proxied HLS playlist failed at depth {depth}: status={status}")
+        lines = [line.strip() for line in body.decode("utf-8", "replace").splitlines() if line.strip()]
+        candidates = [line for line in lines if not line.startswith("#")]
+        if not candidates:
+            raise RuntimeError("HLS playlist contains no child playlist or media segment")
+        if any(line.startswith("#EXTINF") for line in lines):
+            segment_path = candidates[0]
+            break
+        playlist_path = candidates[0] if candidates[0].startswith("/") else "/" + candidates[0]
+
+    if not segment_path:
+        raise RuntimeError("could not find a media segment in nested HLS playlists")
+    parsed_segment = urllib.parse.urlsplit(segment_path)
+    if parsed_segment.path != "/proxy_segment":
+        raise RuntimeError(f"expected rewritten /proxy_segment URL, got {parsed_segment.path}")
+    segment_url = BASE + segment_path if segment_path.startswith("/") else segment_path
+    segment_request = urllib.request.Request(segment_url, headers={
         "User-Agent": "Mozilla/5.0",
-        "Referer": hls.get("referer") or BASE + "/",
+        "Range": "bytes=0-65535",
     })
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-        playlist = response.read(2 * 1024 * 1024)
-        if response.status != 200 or b"#EXTM3U" not in playlist[:4096]:
-            raise RuntimeError("HLS playlist request did not return an M3U8 playlist")
-    print(f"PASS HLS playlist status=200 bytes_read={len(playlist)}")
+    with urllib.request.urlopen(segment_request, timeout=TIMEOUT) as response:
+        sample = response.read(65536)
+        if response.status not in (200, 206) or not sample:
+            raise RuntimeError(f"proxied HLS segment failed: status={response.status}, bytes={len(sample)}")
+    print(f"PASS HLS playlist chain and first proxied segment status={response.status} bytes={len(sample)}")
 
     # Lightweight burst against a metadata route; deliberately avoids
     # concurrent video extraction or large media downloads.
