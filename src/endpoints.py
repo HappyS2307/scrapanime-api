@@ -593,7 +593,16 @@ async def extract_simple(
             }
             return proxy_deep_images(result)
     except Exception as e:
-        print(f"[KUHI API] native race failed, falling back to pipe: {e}")
+        print(f"[KUHI API] native race failed: {e}")
+
+    # A playback retry explicitly excludes failed providers. Do not fall back
+    # to the legacy pipe catalogue here, because it can return the same failed
+    # source and make the player loop on it.
+    if excluded:
+        raise HTTPException(
+            status_code=503,
+            detail="No alternate provider returned a stream after excluding failed servers.",
+        )
 
     data = await fetch_raw_episodes(anilist_id)
     providers = data.get("providers", {})
