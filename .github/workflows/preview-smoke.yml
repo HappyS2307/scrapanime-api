@@ -1,0 +1,37 @@
+name: Vercel preview smoke test
+
+on:
+  push:
+    branches: ["fix/vercel-production-hardening"]
+  workflow_dispatch:
+    inputs:
+      api_base:
+        description: "Vercel preview URL"
+        required: true
+        default: "https://scrapanime-9funql6z5-mitraa3.vercel.app"
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      API_BASE: ${{ github.event.inputs.api_base || 'https://scrapanime-9funql6z5-mitraa3.vercel.app' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Wait for Vercel preview to become reachable
+        run: |
+          for attempt in $(seq 1 18); do
+            if curl --fail --silent --show-error "$API_BASE/health" >/dev/null; then
+              echo "Preview is reachable"
+              exit 0
+            fi
+            echo "Preview not ready yet ($attempt/18)"
+            sleep 10
+          done
+          echo "Preview did not become reachable"
+          exit 1
+      - name: Verify search, episodes, extraction, HLS playlist and light concurrency
+        run: python scripts/preview_smoke_test.py
