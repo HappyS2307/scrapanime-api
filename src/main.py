@@ -1,5 +1,5 @@
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -11,6 +11,9 @@ import os
 from urllib.parse import quote, urljoin, urlparse, urlsplit, urlunsplit
 import re
 import json
+import asyncio
+
+from src.proxy_security import normalize_proxy_url, resolve_public_addresses, pinned_target, is_public_proxy_url
 
 
 app = FastAPI(title="Kuhi API", version="2.0")
@@ -18,8 +21,8 @@ app = FastAPI(title="Kuhi API", version="2.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[origin.strip() for origin in os.getenv("CORS_ALLOW_ORIGINS", "*").split(",") if origin.strip()],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -33,15 +36,55 @@ app.include_router(router, prefix="/anime")
 
 
 def _norm_url(url: str) -> str | None:
-    url = (url or "").strip()
+    return normalize_proxy_url(url)
 
-    if url.startswith("//"):
-        return "https:" + url
 
-    if url.startswith("http://") or url.startswith("https://"):
-        return url
+async def _validate_public_url(url: str) -> bool:
+    return await is_public_proxy_url(url)
 
-    return None
+
+async def _pinned_send(client: httpx.AsyncClient, url: str, headers: dict,
+                       stream: bool = False) -> httpx.Response:
+    normalized = _norm_url(url)
+    if not normalized:
+        raise ValueError("invalid proxy URL")
+    parsed = urlsplit(normalized)
+    addresses = await asyncio.to_thread(resolve_public_addresses, parsed.hostname or "")
+    last_error = None
+    for address in addresses:
+        pinned_url, authority, sni = pinned_target(normalized, address)
+        request_headers = {**headers, "Host": authority}
+        request = client.build_request(
+            "GET", pinned_url, headers=request_headers,
+            extensions=({"sni_hostname": sni} if sni else {}),
+        )
+        try:
+            response = await client.send(request, stream=stream, follow_redirects=False)
+            response.extensions["proxy_original_url"] = normalized
+            return response
+        except httpx.HTTPError as exc:
+            last_error = exc
+    if last_error:
+        raise last_error
+    raise ValueError("proxy host has no public address")
+
+
+async def _fetch_public_response(client: httpx.AsyncClient, url: str, headers: dict,
+                                 max_redirects: int = 5) -> httpx.Response:
+    current = url
+    for hop in range(max_redirects + 1):
+        response = await _pinned_send(client, current, headers)
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return response
+        location = response.headers.get("location")
+        if not location:
+            return response
+        if hop >= max_redirects:
+            await response.aclose()
+            raise ValueError("too many upstream redirects")
+        current = urljoin(current, location)
+        await response.aclose()
+    raise ValueError("too many upstream redirects")
 
 
 def _proxy_url(path: str, target: str, referer: str) -> str:
@@ -118,16 +161,13 @@ def _apply_single_byte_range(body: bytes, range_header: str | None):
 @app.get("/proxy_m3u8")
 async def proxy_m3u8(url: str, referer: str):
     url = _norm_url(url)
-    if not url:
-        return Response(
-            content='{"detail":"bad proxy url"}',
-            status_code=400,
-            media_type="application/json",
-        )
+    if not url or not await _validate_public_url(referer):
+        return Response(content='{"detail":"invalid or non-public proxy URL/referer"}',
+                        status_code=400, media_type="application/json")
     try:
         headers = {**HEADERS, "Referer": referer}
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            response = await client.get(url, headers=headers)
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+            response = await _fetch_public_response(client, url, headers)
         content_type = response.headers.get("content-type", "").split(";")[0].lower()
         if response.status_code >= 400:
             return Response(
@@ -159,13 +199,16 @@ async def proxy_m3u8(url: str, referer: str):
                 headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
             )
 
-        final_playlist_url = str(response.url)
+        final_playlist_url = response.extensions.get("proxy_original_url", str(response.url))
         rewritten = _rewrite_playlist(playlist_text, final_playlist_url, referer)
         return Response(
             content=rewritten,
             media_type="application/vnd.apple.mpegurl",
             headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
         )
+    except ValueError as e:
+        return Response(content=json.dumps({"detail": str(e)}), status_code=400,
+                        media_type="application/json")
     except httpx.TimeoutException:
         return Response(
             content='{"detail":"upstream playlist request timed out"}',
@@ -181,92 +224,73 @@ async def proxy_m3u8(url: str, referer: str):
         )
 
 
+async def _open_public_stream(client: httpx.AsyncClient, url: str, headers: dict,
+                             max_redirects: int = 5) -> httpx.Response:
+    current = url
+    for hop in range(max_redirects + 1):
+        response = await _pinned_send(client, current, headers, stream=True)
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return response
+        location = response.headers.get("location")
+        if not location:
+            return response
+        await response.aclose()
+        if hop >= max_redirects:
+            raise ValueError("too many upstream redirects")
+        current = urljoin(current, location)
+    raise ValueError("too many upstream redirects")
+
+
 @app.get("/proxy_segment")
 async def proxy_segment(url: str, referer: str, request: Request):
     url = _norm_url(url)
-    if not url:
-        return Response(
-            content='{"detail":"bad proxy url"}',
-            status_code=400,
-            media_type="application/json",
-        )
+    if not url or not await _validate_public_url(referer):
+        return Response(content='{"detail":"invalid or non-public proxy URL/referer"}',
+                        status_code=400, media_type="application/json")
+
+    headers = {**HEADERS, "Referer": referer, "Accept-Encoding": "identity"}
+    range_header = request.headers.get("range")
+    if range_header:
+        headers["Range"] = range_header
+    if request.headers.get("if-range"):
+        headers["If-Range"] = request.headers["if-range"]
+
+    parsed = urlsplit(url)
+    mirror_hosts = {
+        "st1.advancedairesearchlab.xyz": "st1.habibikun.xyz",
+        "st1.habibikun.xyz": "st1.advancedairesearchlab.xyz",
+    }
+    alternate_host = mirror_hosts.get((parsed.hostname or "").lower())
+    candidates = [url]
+    if alternate_host:
+        netloc = parsed.netloc.replace(parsed.hostname, alternate_host, 1)
+        candidates.append(urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, "")))
+
+    client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=12.0), follow_redirects=False)
+    response = None
     try:
-        headers = {**HEADERS, "Referer": referer, "Accept-Encoding": "identity"}
-        range_header = request.headers.get("range")
-        if range_header:
-            headers["Range"] = range_header
-        if request.headers.get("if-range"):
-            headers["If-Range"] = request.headers["if-range"]
-
-        # KAA's HLS playlists can reference two interchangeable segment
-        # mirrors. One mirror is intermittently blocked (HTTP 403) while the
-        # other serves the same path. Retry only this observed host pair.
-        parsed = urlsplit(url)
-        mirror_hosts = {
-            "st1.advancedairesearchlab.xyz": "st1.habibikun.xyz",
-            "st1.habibikun.xyz": "st1.advancedairesearchlab.xyz",
-        }
-        alternate_host = mirror_hosts.get((parsed.hostname or "").lower())
-        candidates = [url]
-        if alternate_host:
-            netloc = parsed.netloc.replace(parsed.hostname, alternate_host, 1)
-            candidates.append(urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)))
-
-        response = None
-        last_error = None
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            for index, candidate_url in enumerate(candidates):
-                try:
-                    candidate_response = await client.get(candidate_url, headers=headers)
-                    response = candidate_response
-                    if candidate_response.status_code < 400:
-                        if index:
-                            print(f"[HLS] segment mirror fallback succeeded: {alternate_host}")
-                        break
-                    if index == 0 and len(candidates) > 1:
-                        print(
-                            f"[HLS] segment mirror returned HTTP {candidate_response.status_code}; "
-                            f"retrying alternate mirror"
-                        )
-                except httpx.HTTPError as exc:
-                    last_error = exc
-                    if index == len(candidates) - 1:
-                        raise
+        for index, candidate_url in enumerate(candidates):
+            try:
+                candidate_response = await _open_public_stream(client, candidate_url, headers)
+                response = candidate_response
+                if candidate_response.status_code < 400:
+                    if index:
+                        print(f"[HLS] segment mirror fallback succeeded: {alternate_host}")
+                    break
+                if index == 0 and len(candidates) > 1:
+                    print(f"[HLS] segment mirror returned HTTP {candidate_response.status_code}; retrying alternate mirror")
+                    await candidate_response.aclose()
+                    response = None
+            except httpx.HTTPError:
+                if index == len(candidates) - 1:
+                    raise
         if response is None:
-            raise last_error or httpx.RequestError("segment request failed")
+            raise httpx.RequestError("all segment mirrors failed")
 
-        body = response.content
         status_code = response.status_code
-        content_range = response.headers.get("content-range")
-        # Some media origins ignore Range and return HTTP 200 with the full
-        # resource. Slice it locally so hls.js receives the requested fragment.
-        if status_code == 200 and range_header:
-            status_code, body, content_range = _apply_single_byte_range(
-                body, range_header
-            )
-
         content_type = response.headers.get("content-type", "application/octet-stream")
         media_type = content_type.split(";")[0].strip() or "application/octet-stream"
-        body_prefix = body[:256].lstrip().lower()
-        upstream_host = urlparse(str(response.url)).netloc
-        if status_code == 200 and (
-            media_type in ("text/html", "application/xhtml+xml")
-            or body_prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
-        ):
-            print(
-                f"[HLS] rejected HTML masquerading as media: host={upstream_host} "
-                f"content-type={media_type} bytes={len(body)}"
-            )
-            return Response(
-                content='{"detail":"upstream returned an HTML challenge instead of a media segment"}',
-                status_code=502,
-                media_type="application/json",
-                headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
-            )
-        print(
-            f"[HLS] segment response host={upstream_host} status={status_code} "
-            f"type={media_type} bytes={len(body)}"
-        )
+        content_range = response.headers.get("content-range")
         response_headers = {
             "Cache-Control": "no-cache",
             "Access-Control-Allow-Origin": "*",
@@ -277,25 +301,93 @@ async def proxy_segment(url: str, referer: str, request: Request):
         for header in ("ETag", "Last-Modified"):
             if header in response.headers:
                 response_headers[header] = response.headers[header]
-        return Response(
-            content=body,
-            status_code=status_code,
-            media_type=media_type,
-            headers=response_headers,
-        )
+
+        iterator = response.aiter_bytes()
+        prefix = bytearray()
+        first_chunk = b""
+        while len(prefix) < 256:
+            try:
+                chunk = await iterator.__anext__()
+            except StopAsyncIteration:
+                break
+            if not chunk:
+                continue
+            if not first_chunk:
+                first_chunk = chunk
+            prefix.extend(chunk[:256 - len(prefix)])
+            if len(first_chunk) < len(chunk):
+                break
+
+        body_prefix = bytes(prefix).lstrip().lower()
+        if status_code == 200 and (
+            media_type in ("text/html", "application/xhtml+xml")
+            or body_prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
+        ):
+            await response.aclose()
+            await client.aclose()
+            return Response(
+                content='{"detail":"upstream returned an HTML challenge instead of a media segment"}',
+                status_code=502, media_type="application/json",
+                headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
+            )
+
+        # If an origin ignores a Range request, retain compatibility for small
+        # segments only. Never buffer an unbounded media file in function memory.
+        if status_code == 200 and range_header:
+            chunks = [bytes(prefix)]
+            total = len(prefix)
+            async for chunk in iterator:
+                total += len(chunk)
+                if total > 8 * 1024 * 1024:
+                    await response.aclose()
+                    await client.aclose()
+                    return Response(
+                        content='{"detail":"upstream ignored Range and segment exceeds 8 MiB safety limit"}',
+                        status_code=502, media_type="application/json",
+                    )
+                chunks.append(chunk)
+            body = b"".join(chunks)
+            status_code, body, content_range = _apply_single_byte_range(body, range_header)
+            if content_range:
+                response_headers["Content-Range"] = content_range
+            await response.aclose()
+            await client.aclose()
+            return Response(content=body, status_code=status_code, media_type=media_type,
+                            headers=response_headers)
+
+        print(f"[HLS] streaming segment host={urlparse(str(response.url)).netloc} status={status_code} type={media_type}")
+
+        async def stream_body():
+            try:
+                if prefix:
+                    yield bytes(prefix)
+                async for chunk in iterator:
+                    if chunk:
+                        yield chunk
+            finally:
+                await response.aclose()
+                await client.aclose()
+
+        return StreamingResponse(stream_body(), status_code=status_code,
+                                 media_type=media_type, headers=response_headers)
+    except ValueError as exc:
+        if response is not None:
+            await response.aclose()
+        await client.aclose()
+        return Response(content=json.dumps({"detail": str(exc)}), status_code=400,
+                        media_type="application/json")
     except httpx.TimeoutException:
-        return Response(
-            content='{"detail":"upstream segment request timed out"}',
-            status_code=504,
-            media_type="application/json",
-        )
-    except httpx.HTTPError as e:
-        return Response(
-            content='{"detail":"upstream segment request failed: '
-            + str(e).replace('"', "'") + '"}',
-            status_code=502,
-            media_type="application/json",
-        )
+        if response is not None:
+            await response.aclose()
+        await client.aclose()
+        return Response(content='{"detail":"upstream segment request timed out"}',
+                        status_code=504, media_type="application/json")
+    except httpx.HTTPError as exc:
+        if response is not None:
+            await response.aclose()
+        await client.aclose()
+        return Response(content=json.dumps({"detail": "upstream segment request failed: " + str(exc)[:180]}),
+                        status_code=502, media_type="application/json")
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
@@ -710,7 +802,9 @@ async function loadStream() {
 
 @app.get("/health")
 async def health():
+    """Return a provider-independent JSON liveness response."""
     return {
         "status": "ok",
         "service": "Kuhi API",
+        "version": app.version,
     }

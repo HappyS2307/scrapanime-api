@@ -152,24 +152,32 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
     # several independent providers to be tried.
     candidates = candidates[:2] if fallback_mode else candidates[:4]
 
-    timings = {}
     provider_timeout = 12.0 if fallback_mode else WATCH_TIMEOUT
-    for name in candidates:
-        result_name, streams, dt, ok = await _watch_one(
-            by_name[name], name, anilist_id, ep, audio, ctx, provider_timeout
-        )
-        timings[name] = {"seconds": dt, "ok": ok}
-        record_latency(name, dt, ok)
-        if ok and streams:
-            result = {
-                "provider": result_name,
-                "streams": streams,
-                "timings": timings,
-                "defaultProvider": default_provider(),
-            }
-            if preferred:
-                result["requestedProvider"] = preferred
-            return result
+    timings = {}
+    tasks = {
+        asyncio.create_task(_watch_one(by_name[name], name, anilist_id, ep, audio, ctx, provider_timeout)): name
+        for name in candidates
+    }
+    try:
+        for task in asyncio.as_completed(tasks):
+            result_name, streams, dt, ok = await task
+            timings[result_name] = {"seconds": dt, "ok": ok}
+            record_latency(result_name, dt, ok)
+            if ok and streams:
+                for pending_task in tasks:
+                    if not pending_task.done():
+                        pending_task.cancel()
+                result = {"provider": result_name, "streams": streams,
+                          "timings": timings, "defaultProvider": default_provider()}
+                if preferred:
+                    result["requestedProvider"] = preferred
+                return result
+    finally:
+        pending_tasks = [task for task in tasks if not task.done()]
+        for pending_task in pending_tasks:
+            pending_task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
     return None
 
 
@@ -195,9 +203,16 @@ async def merged_episodes(anilist_id: int) -> dict | None:
     # Include more than the first three providers. Provider catalogues have
     # different coverage, so early providers returning empty episode lists
     # must not hide episodes available from later providers.
-    mods = mods[:4]
+    # Query every registered provider, with a bounded concurrency limit so
+    # later catalogues are not silently hidden by the first four providers.
+    semaphore = asyncio.Semaphore(4)
+
+    async def bounded(mod, name):
+        async with semaphore:
+            return await _episodes_one(mod, name, anilist_id, ctx)
+
     results = await asyncio.gather(
-        *[_episodes_one(mod, name, anilist_id, ctx) for name, mod in mods])
+        *[bounded(mod, name) for name, mod in mods])
     merged = {name: data for name, data in results if data}
     if not merged:
         return None
