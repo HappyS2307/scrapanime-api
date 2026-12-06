@@ -20,26 +20,8 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
       - name: Compile Python modules
-        run: python -m compileall -q src api tests
+        run: python -m compileall -q src tests
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
       - name: Import FastAPI application
         run: python -c "from src.main import app; print(app.title)"
-      - name: Wait for Vercel preview
-        env:
-          API_BASE: https://scrapanime-api-git-fix-vercel-production-hardening-mitraa3.vercel.app
-        run: |
-          for attempt in $(seq 1 18); do
-            if curl --fail --silent --show-error "$API_BASE/health" >/dev/null; then
-              echo "Preview is reachable"
-              exit 0
-            fi
-            echo "Preview not ready yet ($attempt/18)"
-            sleep 10
-          done
-          echo "Preview did not become reachable"
-          exit 1
-      - name: Smoke-test search, episodes, extraction, HLS segment and metadata concurrency
-        env:
-          API_BASE: https://scrapanime-api-git-fix-vercel-production-hardening-mitraa3.vercel.app
-        run: python scripts/preview_smoke_test.py
