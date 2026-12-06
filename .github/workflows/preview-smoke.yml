@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
+      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
       API_BASE: ${{ github.event.inputs.api_base || 'https://scrapanime-api-git-fix-vercel-production-hardening-mitraa3.vercel.app' }}
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +25,12 @@ jobs:
       - name: Wait for Vercel preview to become reachable
         run: |
           for attempt in $(seq 1 18); do
-            if curl --fail --silent --show-error "$API_BASE/health" >/dev/null; then
+            CURL_HEADERS=()
+            if [ -n "$VERCEL_AUTOMATION_BYPASS_SECRET" ]; then
+              CURL_HEADERS=(-H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET")
+            fi
+            if curl --fail --silent --show-error "${CURL_HEADERS[@]}" "$API_BASE/health" >/tmp/health.json \
+              && python -c 'import json; d=json.load(open("/tmp/health.json")); assert d.get("status") == "ok"'; then
               echo "Preview is reachable"
               exit 0
             fi
