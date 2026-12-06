@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      API_BASE: ${{ github.event.inputs.api_base || 'https://scrapanime-9funql6z5-mitraa3.vercel.app' }}
+      API_BASE: ${{ github.event.inputs.api_base || 'https://scrapanime-api-git-fix-vercel-production-hardening-mitraa3.vercel.app' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
