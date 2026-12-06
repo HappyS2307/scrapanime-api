@@ -152,24 +152,32 @@ async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
     # several independent providers to be tried.
     candidates = candidates[:2] if fallback_mode else candidates[:4]
 
-    timings = {}
     provider_timeout = 12.0 if fallback_mode else WATCH_TIMEOUT
-    for name in candidates:
-        result_name, streams, dt, ok = await _watch_one(
-            by_name[name], name, anilist_id, ep, audio, ctx, provider_timeout
-        )
-        timings[name] = {"seconds": dt, "ok": ok}
-        record_latency(name, dt, ok)
-        if ok and streams:
-            result = {
-                "provider": result_name,
-                "streams": streams,
-                "timings": timings,
-                "defaultProvider": default_provider(),
-            }
-            if preferred:
-                result["requestedProvider"] = preferred
-            return result
+    timings = {}
+    tasks = {
+        asyncio.create_task(_watch_one(by_name[name], name, anilist_id, ep, audio, ctx, provider_timeout)): name
+        for name in candidates
+    }
+    try:
+        for task in asyncio.as_completed(tasks):
+            result_name, streams, dt, ok = await task
+            timings[result_name] = {"seconds": dt, "ok": ok}
+            record_latency(result_name, dt, ok)
+            if ok and streams:
+                for pending_task in tasks:
+                    if not pending_task.done():
+                        pending_task.cancel()
+                result = {"provider": result_name, "streams": streams,
+                          "timings": timings, "defaultProvider": default_provider()}
+                if preferred:
+                    result["requestedProvider"] = preferred
+                return result
+    finally:
+        pending_tasks = [task for task in tasks if not task.done()]
+        for pending_task in pending_tasks:
+            pending_task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
     return None
 
 
