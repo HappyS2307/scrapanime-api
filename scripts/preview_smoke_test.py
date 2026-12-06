@@ -19,9 +19,17 @@ def get(path, timeout=TIMEOUT, headers=None):
 
 def check_json(path, required_key=None):
     status, headers, body = get(path)
-    data = json.loads(body)
-    if status != 200 or (required_key and required_key not in data):
-        raise RuntimeError(f"{path}: unexpected response status/body")
+    content_type = headers.get("Content-Type", "")
+    if status != 200:
+        raise RuntimeError(f"{path}: HTTP {status}; content-type={content_type}; body={body[:300]!r}")
+    try:
+        data = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"{path}: expected JSON, got content-type={content_type}; body={body[:300]!r}"
+        ) from exc
+    if required_key and required_key not in data:
+        raise RuntimeError(f"{path}: missing key {required_key!r}; keys={list(data) if isinstance(data, dict) else type(data).__name__}")
     print(f"PASS {path} status={status} bytes={len(body)}")
     return data
 
