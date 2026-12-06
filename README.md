@@ -21,7 +21,7 @@ A anime streaming API built for scale. Kuhi provides a clean REST interface to s
 
 This repository exports its FastAPI app from `src.main:app` and includes a Vercel entrypoint configuration. Connect the GitHub repository to Vercel and deploy with the Python 3.13 runtime. Set `CORS_ALLOW_ORIGINS` to a comma-separated list of trusted browser origins when cross-origin access is required; leave it unset for the public `*` policy (credentials are disabled). Media proxy requests reject private, loopback, link-local, and non-HTTP(S) destinations, including redirect targets.
 
-**Streaming note:** Vercel Functions can serve request-driven API and media responses, but this project still buffers upstream HLS segments in memory. Load-test actual playback and memory usage before treating Vercel as the primary production streaming host.
+**Streaming note:** HLS segments are streamed to clients in chunks instead of being fully buffered in function memory. Vercel Functions remain request-bound and subject to duration, bandwidth and concurrency limits. Validate real playback and load under expected traffic before using Vercel as the primary production streaming host.
 
 ## Installation
 
