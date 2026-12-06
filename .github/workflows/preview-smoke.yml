@@ -8,7 +8,7 @@ on:
       api_base:
         description: "Vercel preview URL"
         required: true
-        default: "https://scrapanime-9funql6z5-mitraa3.vercel.app"
+        default: "https://scrapanime-api-git-fix-vercel-production-hardening-mitraa3.vercel.app"
 
 jobs:
   smoke:
