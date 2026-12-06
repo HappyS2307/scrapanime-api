@@ -51,7 +51,7 @@ async def is_public_proxy_url(url: str) -> bool:
         return False
 
 
-def pinned_target(url: str, address: str) -> tuple[str, str, bytes | None]:
+def pinned_target(url: str, address: str) -> tuple[str, str, str | None]:
     """Return an IP-literal URL, original Host authority, and TLS SNI hostname."""
     parsed = urlsplit(url)
     host = parsed.hostname or ""
@@ -63,4 +63,4 @@ def pinned_target(url: str, address: str) -> tuple[str, str, bytes | None]:
     if parsed.port is not None:
         authority += f":{parsed.port}"
     target = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, ""))
-    return target, authority, host.encode("ascii") if parsed.scheme == "https" else None
+    return target, authority, host.rstrip(".") if parsed.scheme == "https" else None
