@@ -106,25 +106,49 @@ def _normalize_hls_playlist(body: str) -> str | None:
 
 
 def _rewrite_playlist(playlist: str, playlist_url: str, referer: str) -> str:
-    """Rewrite every URI in an HLS playlist against the final playlist URL."""
+    """Rewrite HLS URIs, including extensionless variant/audio playlist URLs."""
     rewritten = []
+    next_uri_is_playlist = False
+
+    def proxy_path_for(uri: str, force_playlist: bool = False) -> str:
+        path = urlparse(uri).path.lower()
+        return (
+            "/proxy_m3u8"
+            if force_playlist or path.endswith((".m3u8", ".m3u"))
+            else "/proxy_segment"
+        )
+
     for line in playlist.splitlines():
         stripped = line.strip()
         if not stripped:
             rewritten.append(line)
             continue
         if stripped.startswith("#"):
+            # Variant and alternate audio/subtitle playlist URIs frequently
+            # have opaque CDN paths with no .m3u8 suffix.
+            force_playlist_uri = (
+                stripped.startswith("#EXT-X-I-FRAME-STREAM-INF:")
+                or (
+                    stripped.startswith("#EXT-X-MEDIA:")
+                    and re.search(r'TYPE="(?:AUDIO|SUBTITLES)"', stripped, re.IGNORECASE)
+                )
+            )
+
             def replace_uri(match):
                 target = urljoin(playlist_url, match.group(1))
-                target_path = urlparse(target).path.lower()
-                proxy_path = "/proxy_m3u8" if target_path.endswith((".m3u8", ".m3u")) else "/proxy_segment"
+                proxy_path = proxy_path_for(target, force_playlist_uri)
                 return 'URI="' + _proxy_url(proxy_path, target, referer) + '"'
+
             rewritten.append(re.sub(r'URI="([^"]+)"', replace_uri, line))
+            if stripped.startswith("#EXT-X-STREAM-INF:"):
+                next_uri_is_playlist = True
             continue
+
         absolute = urljoin(playlist_url, stripped)
-        path = urlparse(absolute).path.lower()
-        proxy_path = "/proxy_m3u8" if path.endswith((".m3u8", ".m3u")) else "/proxy_segment"
-        rewritten.append(_proxy_url(proxy_path, absolute, referer))
+        rewritten.append(
+            _proxy_url(proxy_path_for(absolute, next_uri_is_playlist), absolute, referer)
+        )
+        next_uri_is_playlist = False
     return "\n".join(rewritten) + "\n"
 
 
