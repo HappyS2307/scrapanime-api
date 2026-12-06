@@ -18,6 +18,32 @@ class HlsPlaylistRewriteTests(unittest.TestCase):
             "https://cdn.example.net/new/path/segments/001.ts",
         )
 
+    
+    def test_extensionless_variant_uri_is_proxied_as_playlist(self):
+        playlist = (
+            "#EXTM3U\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=1200000\n"
+            "cdns/opaque-variant-token?quality=720\n"
+        )
+        rewritten = _rewrite_playlist(
+            playlist,
+            "https://cdn.example.net/master",
+            "https://provider.example/",
+        )
+        self.assertTrue(rewritten.splitlines()[-1].startswith("/proxy_m3u8?"))
+
+    def test_extensionless_alternate_audio_playlist_uri_is_proxied_as_playlist(self):
+        playlist = (
+            "#EXTM3U\n"
+            '#EXT-X-MEDIA:TYPE="AUDIO",GROUP-ID="audio",NAME="English",URI="audio/opaque-token"\n'
+        )
+        rewritten = _rewrite_playlist(
+            playlist,
+            "https://cdn.example.net/master",
+            "https://provider.example/",
+        )
+        self.assertIn('URI="/proxy_m3u8?', rewritten)
+
     def test_nested_playlist_is_proxied_as_playlist(self):
         playlist = "#EXTM3U\nvariant/index.m3u8?token=abc\n"
         rewritten = _rewrite_playlist(
