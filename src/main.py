@@ -571,10 +571,10 @@ function startStream(stream) {
             instance.on(Hls.Events.MANIFEST_PARSED, function() {
                 setStatus("Playlist loaded. Waiting for video data...");
                 playbackTimer = setTimeout(function() {
-                    if (video.paused || video.readyState < 2) {
+                    if (video.readyState < 2) {
                         tryNextStream("no video frame received within 15 seconds");
                     }
-                }, 15000);
+                }, 25000);
             });
             instance.on(Hls.Events.FRAG_LOADED, function() {
                 setStatus("Video segments received. Waiting for playback...");
@@ -603,10 +603,10 @@ function startStream(stream) {
         } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
             video.src = proxyUrl;
             playbackTimer = setTimeout(function() {
-                if (video.paused || video.readyState < 2) {
+                if (video.readyState < 2) {
                     tryNextStream("native HLS did not start");
                 }
-            }, 15000);
+            }, 25000);
         } else {
             tryNextStream("HLS is not supported by this browser");
         }
