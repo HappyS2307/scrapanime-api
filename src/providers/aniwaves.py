@@ -394,7 +394,7 @@ async def _fetch_source(link_id: str, referer: str) -> dict:
 
 
 def _aniwaves_can_vidplay(url: str) -> bool:
-    return bool(re.search(r"play\.echovideo\.ru/embed-[01]/", str(url), re.IGNORECASE))
+    return bool(re.search(r"(?:play\.)?(?:echovideo\.ru|vhscdn\.to)/embed-[01]/", str(url), re.IGNORECASE))
 
 
 async def _aniwaves_extract_vidplay(embed_url: str, referer: str) -> list:
@@ -419,7 +419,7 @@ async def _aniwaves_extract_vidplay(embed_url: str, referer: str) -> list:
 
 
 def _aniwaves_can_datasv(url: str) -> bool:
-    return bool(re.search(r"play\.echovideo\.ru/embed-20/", str(url), re.IGNORECASE))
+    return bool(re.search(r"(?:play\.)?(?:echovideo\.ru|vhscdn\.to)/embed-20/", str(url), re.IGNORECASE))
 
 
 async def _aniwaves_extract_datasv(embed_url: str, referer: str) -> list:
@@ -519,6 +519,10 @@ _ANIWAVES_EXTRACTORS = [
 ]
 
 
+def _matching_extractor(embed_url: str):
+    return next((item for item in _ANIWAVES_EXTRACTORS if item[1](embed_url)), None)
+
+
 async def _resolve_source(embed_url: str, referer: str) -> list:
     for _name, matches, extract in _ANIWAVES_EXTRACTORS:
         if matches(embed_url):
@@ -567,7 +571,16 @@ async def watch(anilist_id: int, audio: str, ep: int, ctx: dict | None = None) -
     settled = await asyncio.gather(*[_one(s) for s in servers])
     resolved = []
     for item in settled:
-        direct = await _resolve_source(item["source"]["url"], referer) if item.get("source", {}).get("url") else []
+        embed_url = item.get("source", {}).get("url")
+        direct = await _resolve_source(embed_url, referer) if embed_url else []
+        extractor = _matching_extractor(embed_url) if embed_url else None
+        # A known Vidplay/DATASV/MegaPlay embed that failed direct extraction
+        # must not be advertised as playable: these pages can load successfully
+        # while showing a deleted-file error. Let the provider race try another
+        # server/provider instead of returning a dead iframe.
+        if extractor and not direct:
+            print(f"[ANIWAVES] skipping unavailable {extractor[0]} embed after extraction failure")
+            continue
         resolved.append({**item, "direct": direct})
     streams, intro, outro = [], None, None
     for item in resolved:
