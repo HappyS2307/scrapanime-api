@@ -12,8 +12,8 @@ from urllib.parse import quote, urljoin, urlparse, urlsplit, urlunsplit
 import re
 import json
 import asyncio
-import ipaddress
-import socket
+
+from src.proxy_security import normalize_proxy_url, resolve_public_addresses, pinned_target, is_public_proxy_url
 
 
 app = FastAPI(title="Kuhi API", version="2.0")
@@ -36,57 +36,44 @@ app.include_router(router, prefix="/anime")
 
 
 def _norm_url(url: str) -> str | None:
-    value = (url or "").strip()
-    if value.startswith("//"):
-        value = "https:" + value
-    try:
-        parsed = urlsplit(value)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return None
-        if parsed.username or parsed.password or parsed.fragment:
-            return None
-        if parsed.port not in (None, 80, 443):
-            return None
-        return value
-    except ValueError:
-        return None
-
-
-def _is_public_host(host: str) -> bool:
-    host = (host or "").rstrip(".").lower()
-    if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        return False
-    try:
-        addresses = [ipaddress.ip_address(host)]
-    except ValueError:
-        try:
-            addresses = [
-                ipaddress.ip_address(item[4][0])
-                for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-            ]
-        except (OSError, ValueError):
-            return False
-    return bool(addresses) and all(address.is_global for address in addresses)
+    return normalize_proxy_url(url)
 
 
 async def _validate_public_url(url: str) -> bool:
+    return await is_public_proxy_url(url)
+
+
+async def _pinned_send(client: httpx.AsyncClient, url: str, headers: dict,
+                       stream: bool = False) -> httpx.Response:
     normalized = _norm_url(url)
     if not normalized:
-        return False
-    host = urlsplit(normalized).hostname or ""
-    try:
-        return await asyncio.to_thread(_is_public_host, host)
-    except Exception:
-        return False
+        raise ValueError("invalid proxy URL")
+    parsed = urlsplit(normalized)
+    addresses = await asyncio.to_thread(resolve_public_addresses, parsed.hostname or "")
+    last_error = None
+    for address in addresses:
+        pinned_url, authority, sni = pinned_target(normalized, address)
+        request_headers = {**headers, "Host": authority}
+        request = client.build_request(
+            "GET", pinned_url, headers=request_headers,
+            extensions=({"sni_hostname": sni} if sni else {}),
+        )
+        try:
+            response = await client.send(request, stream=stream, follow_redirects=False)
+            response.extensions["proxy_original_url"] = normalized
+            return response
+        except httpx.HTTPError as exc:
+            last_error = exc
+    if last_error:
+        raise last_error
+    raise ValueError("proxy host has no public address")
 
 
 async def _fetch_public_response(client: httpx.AsyncClient, url: str, headers: dict,
                                  max_redirects: int = 5) -> httpx.Response:
     current = url
     for hop in range(max_redirects + 1):
-        if not await _validate_public_url(current):
-            raise ValueError("proxy URL must resolve only to public HTTP(S) addresses")
-        response = await client.get(current, headers=headers, follow_redirects=False)
+        response = await _pinned_send(client, current, headers)
         if response.status_code not in (301, 302, 303, 307, 308):
             return response
         location = response.headers.get("location")
@@ -95,9 +82,8 @@ async def _fetch_public_response(client: httpx.AsyncClient, url: str, headers: d
         if hop >= max_redirects:
             await response.aclose()
             raise ValueError("too many upstream redirects")
-        next_url = urljoin(str(response.url), location)
+        current = urljoin(current, location)
         await response.aclose()
-        current = next_url
     raise ValueError("too many upstream redirects")
 
 
@@ -213,7 +199,7 @@ async def proxy_m3u8(url: str, referer: str):
                 headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
             )
 
-        final_playlist_url = str(response.url)
+        final_playlist_url = response.extensions.get("proxy_original_url", str(response.url))
         rewritten = _rewrite_playlist(playlist_text, final_playlist_url, referer)
         return Response(
             content=rewritten,
@@ -242,10 +228,7 @@ async def _open_public_stream(client: httpx.AsyncClient, url: str, headers: dict
                              max_redirects: int = 5) -> httpx.Response:
     current = url
     for hop in range(max_redirects + 1):
-        if not await _validate_public_url(current):
-            raise ValueError("proxy URL must resolve only to public HTTP(S) addresses")
-        request = client.build_request("GET", current, headers=headers)
-        response = await client.send(request, stream=True, follow_redirects=False)
+        response = await _pinned_send(client, current, headers, stream=True)
         if response.status_code not in (301, 302, 303, 307, 308):
             return response
         location = response.headers.get("location")
@@ -254,7 +237,7 @@ async def _open_public_stream(client: httpx.AsyncClient, url: str, headers: dict
         await response.aclose()
         if hop >= max_redirects:
             raise ValueError("too many upstream redirects")
-        current = urljoin(str(response.url), location)
+        current = urljoin(current, location)
     raise ValueError("too many upstream redirects")
 
 
