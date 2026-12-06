@@ -9,13 +9,19 @@ A anime streaming API built for scale. Kuhi provides a clean REST interface to s
 ## Features
 
 -  **Smart Search** - Search by anime name or AniList ID
--  **Auto-Extraction** - Races 10 native providers, fastest stream wins
+-  **Auto-Extraction** - Runs a bounded concurrent race across up to 4 providers; first usable stream wins
 -  **Sub/Dub flags** - `?type=sub|dub` on extraction, per-audio episode lists
 -  **Latency-ranked default** - Fastest provider becomes the default automatically
 -  **Movie Detection** - Automatically handles movies vs episodes
 -  **Decryption Pipeline** - Native MegaPlay/FlixCloud extractors in Python
 -  **CORS Proxy** - Built-in proxy for bypassing CDN restrictions
 -  **HLS Streaming** - Full M3U8 playlist and segment proxying
+
+## Vercel deployment
+
+This repository exports its FastAPI app from `src.main:app` and includes a Vercel entrypoint configuration. Connect the GitHub repository to Vercel and deploy with the Python 3.13 runtime. Set `CORS_ALLOW_ORIGINS` to a comma-separated list of trusted browser origins when cross-origin access is required; leave it unset for the public `*` policy (credentials are disabled). Media proxy requests reject private, loopback, link-local, and non-HTTP(S) destinations, including redirect targets.
+
+**Streaming note:** Vercel Functions can serve request-driven API and media responses, but this project still buffers upstream HLS segments in memory. Load-test actual playback and memory usage before treating Vercel as the primary production streaming host.
 
 ## Installation
 

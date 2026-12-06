@@ -11,6 +11,9 @@ import os
 from urllib.parse import quote, urljoin, urlparse, urlsplit, urlunsplit
 import re
 import json
+import asyncio
+import ipaddress
+import socket
 
 
 app = FastAPI(title="Kuhi API", version="2.0")
@@ -18,8 +21,8 @@ app = FastAPI(title="Kuhi API", version="2.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[origin.strip() for origin in os.getenv("CORS_ALLOW_ORIGINS", "*").split(",") if origin.strip()],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -33,15 +36,69 @@ app.include_router(router, prefix="/anime")
 
 
 def _norm_url(url: str) -> str | None:
-    url = (url or "").strip()
+    value = (url or "").strip()
+    if value.startswith("//"):
+        value = "https:" + value
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None
+        if parsed.username or parsed.password or parsed.fragment:
+            return None
+        if parsed.port not in (None, 80, 443):
+            return None
+        return value
+    except ValueError:
+        return None
 
-    if url.startswith("//"):
-        return "https:" + url
 
-    if url.startswith("http://") or url.startswith("https://"):
-        return url
+def _is_public_host(host: str) -> bool:
+    host = (host or "").rstrip(".").lower()
+    if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return False
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            addresses = [
+                ipaddress.ip_address(item[4][0])
+                for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            ]
+        except (OSError, ValueError):
+            return False
+    return bool(addresses) and all(address.is_global for address in addresses)
 
-    return None
+
+async def _validate_public_url(url: str) -> bool:
+    normalized = _norm_url(url)
+    if not normalized:
+        return False
+    host = urlsplit(normalized).hostname or ""
+    try:
+        return await asyncio.to_thread(_is_public_host, host)
+    except Exception:
+        return False
+
+
+async def _fetch_public_response(client: httpx.AsyncClient, url: str, headers: dict,
+                                 max_redirects: int = 5) -> httpx.Response:
+    current = url
+    for hop in range(max_redirects + 1):
+        if not await _validate_public_url(current):
+            raise ValueError("proxy URL must resolve only to public HTTP(S) addresses")
+        response = await client.get(current, headers=headers, follow_redirects=False)
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return response
+        location = response.headers.get("location")
+        if not location:
+            return response
+        if hop >= max_redirects:
+            await response.aclose()
+            raise ValueError("too many upstream redirects")
+        next_url = urljoin(str(response.url), location)
+        await response.aclose()
+        current = next_url
+    raise ValueError("too many upstream redirects")
 
 
 def _proxy_url(path: str, target: str, referer: str) -> str:
@@ -118,16 +175,13 @@ def _apply_single_byte_range(body: bytes, range_header: str | None):
 @app.get("/proxy_m3u8")
 async def proxy_m3u8(url: str, referer: str):
     url = _norm_url(url)
-    if not url:
-        return Response(
-            content='{"detail":"bad proxy url"}',
-            status_code=400,
-            media_type="application/json",
-        )
+    if not url or not await _validate_public_url(referer):
+        return Response(content='{"detail":"invalid or non-public proxy URL/referer"}',
+                        status_code=400, media_type="application/json")
     try:
         headers = {**HEADERS, "Referer": referer}
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            response = await client.get(url, headers=headers)
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
+            response = await _fetch_public_response(client, url, headers)
         content_type = response.headers.get("content-type", "").split(";")[0].lower()
         if response.status_code >= 400:
             return Response(
@@ -166,6 +220,9 @@ async def proxy_m3u8(url: str, referer: str):
             media_type="application/vnd.apple.mpegurl",
             headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
         )
+    except ValueError as e:
+        return Response(content=json.dumps({"detail": str(e)}), status_code=400,
+                        media_type="application/json")
     except httpx.TimeoutException:
         return Response(
             content='{"detail":"upstream playlist request timed out"}',
@@ -184,12 +241,9 @@ async def proxy_m3u8(url: str, referer: str):
 @app.get("/proxy_segment")
 async def proxy_segment(url: str, referer: str, request: Request):
     url = _norm_url(url)
-    if not url:
-        return Response(
-            content='{"detail":"bad proxy url"}',
-            status_code=400,
-            media_type="application/json",
-        )
+    if not url or not await _validate_public_url(referer):
+        return Response(content='{"detail":"invalid or non-public proxy URL/referer"}',
+                        status_code=400, media_type="application/json")
     try:
         headers = {**HEADERS, "Referer": referer, "Accept-Encoding": "identity"}
         range_header = request.headers.get("range")
@@ -214,10 +268,10 @@ async def proxy_segment(url: str, referer: str, request: Request):
 
         response = None
         last_error = None
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
             for index, candidate_url in enumerate(candidates):
                 try:
-                    candidate_response = await client.get(candidate_url, headers=headers)
+                    candidate_response = await _fetch_public_response(client, candidate_url, headers)
                     response = candidate_response
                     if candidate_response.status_code < 400:
                         if index:
@@ -283,6 +337,9 @@ async def proxy_segment(url: str, referer: str, request: Request):
             media_type=media_type,
             headers=response_headers,
         )
+    except ValueError as e:
+        return Response(content=json.dumps({"detail": str(e)}), status_code=400,
+                        media_type="application/json")
     except httpx.TimeoutException:
         return Response(
             content='{"detail":"upstream segment request timed out"}',

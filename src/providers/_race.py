@@ -195,9 +195,16 @@ async def merged_episodes(anilist_id: int) -> dict | None:
     # Include more than the first three providers. Provider catalogues have
     # different coverage, so early providers returning empty episode lists
     # must not hide episodes available from later providers.
-    mods = mods[:4]
+    # Query every registered provider, with a bounded concurrency limit so
+    # later catalogues are not silently hidden by the first four providers.
+    semaphore = asyncio.Semaphore(4)
+
+    async def bounded(mod, name):
+        async with semaphore:
+            return await _episodes_one(mod, name, anilist_id, ctx)
+
     results = await asyncio.gather(
-        *[_episodes_one(mod, name, anilist_id, ctx) for name, mod in mods])
+        *[bounded(mod, name) for name, mod in mods])
     merged = {name: data for name, data in results if data}
     if not merged:
         return None
