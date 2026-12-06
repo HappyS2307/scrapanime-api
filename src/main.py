@@ -247,6 +247,26 @@ async def proxy_segment(url: str, referer: str, request: Request):
 
         content_type = response.headers.get("content-type", "application/octet-stream")
         media_type = content_type.split(";")[0].strip() or "application/octet-stream"
+        body_prefix = body[:256].lstrip().lower()
+        upstream_host = urlparse(str(response.url)).netloc
+        if status_code == 200 and (
+            media_type in ("text/html", "application/xhtml+xml")
+            or body_prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
+        ):
+            print(
+                f"[HLS] rejected HTML masquerading as media: host={upstream_host} "
+                f"content-type={media_type} bytes={len(body)}"
+            )
+            return Response(
+                content='{"detail":"upstream returned an HTML challenge instead of a media segment"}',
+                status_code=502,
+                media_type="application/json",
+                headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
+            )
+        print(
+            f"[HLS] segment response host={upstream_host} status={status_code} "
+            f"type={media_type} bytes={len(body)}"
+        )
         response_headers = {
             "Cache-Control": "no-cache",
             "Access-Control-Allow-Origin": "*",
