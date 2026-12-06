@@ -101,7 +101,7 @@ def _usable_streams(streams: list | None) -> list:
     return usable
 
 
-async def _watch_one(mod, name, anilist_id, ep, audio, ctx):
+async def _watch_one(mod, name, anilist_id, ep, audio, ctx, timeout: float = WATCH_TIMEOUT):
     key = (name, anilist_id, ep, audio)
     hit = _watch_cache.get(key)
     if hit and hit[0] > time.time():
@@ -110,7 +110,7 @@ async def _watch_one(mod, name, anilist_id, ep, audio, ctx):
             return name, cached, 0.0, True
     t0 = time.time()
     try:
-        streams = await asyncio.wait_for(mod.watch(anilist_id, audio, ep, ctx), WATCH_TIMEOUT)
+        streams = await asyncio.wait_for(mod.watch(anilist_id, audio, ep, ctx), timeout)
         streams = _usable_streams(streams)
         dt = round(time.time() - t0, 3)
         if streams:
@@ -125,34 +125,38 @@ async def _watch_one(mod, name, anilist_id, ep, audio, ctx):
 
 
 async def race_watch(anilist_id: int, ep: int, audio: str = "sub",
-                     preferred: str | None = None) -> dict | None:
+                     preferred: str | None = None,
+                     excluded: set[str] | None = None,
+                     fallback_mode: bool = False) -> dict | None:
     mods = providers()
     if not mods:
         return None
     ctx = await build_ctx(anilist_id)
 
     by_name = {name: mod for name, mod in mods}
+    excluded = {str(name).lower() for name in (excluded or set())}
     candidates = []
-    if preferred and preferred in by_name:
+    if preferred and preferred in by_name and preferred not in excluded:
         candidates.append(preferred)
     elif not preferred:
         current_default = default_provider()
-        if current_default in by_name:
+        if current_default in by_name and current_default not in excluded:
             candidates.append(current_default)
 
     for name in RANKING:
-        if name in by_name and name not in candidates:
+        if name in by_name and name not in candidates and name not in excluded:
             candidates.append(name)
     # Sequential fallback avoids concurrent request fanout. Two attempts were
     # too restrictive: a single provider outage or stale catalogue match made
     # otherwise-available episodes fail. Keep the fanout bounded, but allow
     # several independent providers to be tried.
-    candidates = candidates[:4]
+    candidates = candidates[:2] if fallback_mode else candidates[:4]
 
     timings = {}
+    provider_timeout = 12.0 if fallback_mode else WATCH_TIMEOUT
     for name in candidates:
         result_name, streams, dt, ok = await _watch_one(
-            by_name[name], name, anilist_id, ep, audio, ctx
+            by_name[name], name, anilist_id, ep, audio, ctx, provider_timeout
         )
         timings[name] = {"seconds": dt, "ok": ok}
         record_latency(name, dt, ok)
