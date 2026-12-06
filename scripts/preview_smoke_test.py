@@ -113,7 +113,6 @@ def main():
         parsed_segment = urllib.parse.urlsplit(segment_path)
         if parsed_segment.path != "/proxy_segment":
             raise RuntimeError(f"expected rewritten /proxy_segment URL, got {parsed_segment.path}")
-        segment_url = BASE + segment_path if segment_path.startswith("/") else segment_path
         status, headers, sample = get(segment_path, headers={
             "User-Agent": "Mozilla/5.0",
             "Range": "bytes=0-65535",
@@ -122,19 +121,21 @@ def main():
             raise RuntimeError(f"proxied HLS segment failed: status={status}, bytes={len(sample)}")
         print(f"PASS HLS playlist chain and first proxied segment status={status} bytes={len(sample)}")
 
-        # Lightweight burst against a metadata route; deliberately avoids
-        # concurrent video extraction or large media downloads.
-        def probe(_):
-            status, _, body = get("/anime/providers/status", timeout=TIMEOUT)
-            if status != 200:
-                raise RuntimeError(f"provider status returned {status}")
-            json.loads(body)
-            return len(body)
 
-        started = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            sizes = list(pool.map(probe, range(5)))
-        print(f"PASS 5-way metadata burst elapsed={time.monotonic()-started:.2f}s sizes={sizes}")
+
+    # Lightweight burst against a metadata route; deliberately avoids
+    # concurrent video extraction or large media downloads.
+    def probe(_):
+        status, _, body = get("/anime/providers/status", timeout=TIMEOUT)
+        if status != 200:
+            raise RuntimeError(f"provider status returned {status}")
+        json.loads(body)
+        return len(body)
+
+    started = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        sizes = list(pool.map(probe, range(5)))
+    print(f"PASS 5-way metadata burst elapsed={time.monotonic()-started:.2f}s sizes={sizes}")
 
 
     if __name__ == "__main__":
