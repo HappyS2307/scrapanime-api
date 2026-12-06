@@ -819,7 +819,9 @@ async function loadStream() {
 
 @app.get("/health")
 async def health():
+    """Return a provider-independent JSON liveness response."""
     return {
         "status": "ok",
         "service": "Kuhi API",
+        "version": app.version,
     }
