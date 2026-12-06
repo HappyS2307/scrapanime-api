@@ -519,6 +519,7 @@ async def extract_simple(
     episode: int = Query(1, alias="e"),
     audio: str = Query("sub", alias="type", description="sub or dub"),
     provider: str | None = Query(None, alias="provider", description="prefer one provider"),
+    exclude: str | None = Query(None, description="comma-separated providers to skip during playback fallback"),
 ):
 
     audio = (audio or "sub").lower()
@@ -569,8 +570,16 @@ async def extract_simple(
         if media_format == "MOVIE":
             episode = 1
 
+    excluded = {name.strip().lower() for name in (exclude or "").split(",") if name.strip()}
+    invalid_excluded = excluded.difference(provider_race.RANKING)
+    if invalid_excluded:
+        raise HTTPException(status_code=422, detail=f"unknown excluded provider(s): {', '.join(sorted(invalid_excluded))}")
+
     try:
-        raced = await provider_race.race_watch(anilist_id, episode, audio, preferred=wanted)
+        raced = await provider_race.race_watch(
+            anilist_id, episode, audio, preferred=wanted,
+            excluded=excluded, fallback_mode=bool(excluded)
+        )
         if raced:
             result = {
                 "anilistId": anilist_id,
@@ -584,7 +593,16 @@ async def extract_simple(
             }
             return proxy_deep_images(result)
     except Exception as e:
-        print(f"[KUHI API] native race failed, falling back to pipe: {e}")
+        print(f"[KUHI API] native race failed: {e}")
+
+    # A playback retry explicitly excludes failed providers. Do not fall back
+    # to the legacy pipe catalogue here, because it can return the same failed
+    # source and make the player loop on it.
+    if excluded:
+        raise HTTPException(
+            status_code=503,
+            detail="No alternate provider returned a stream after excluding failed servers.",
+        )
 
     data = await fetch_raw_episodes(anilist_id)
     providers = data.get("providers", {})

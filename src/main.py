@@ -247,6 +247,26 @@ async def proxy_segment(url: str, referer: str, request: Request):
 
         content_type = response.headers.get("content-type", "application/octet-stream")
         media_type = content_type.split(";")[0].strip() or "application/octet-stream"
+        body_prefix = body[:256].lstrip().lower()
+        upstream_host = urlparse(str(response.url)).netloc
+        if status_code == 200 and (
+            media_type in ("text/html", "application/xhtml+xml")
+            or body_prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
+        ):
+            print(
+                f"[HLS] rejected HTML masquerading as media: host={upstream_host} "
+                f"content-type={media_type} bytes={len(body)}"
+            )
+            return Response(
+                content='{"detail":"upstream returned an HTML challenge instead of a media segment"}',
+                status_code=502,
+                media_type="application/json",
+                headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"},
+            )
+        print(
+            f"[HLS] segment response host={upstream_host} status={status_code} "
+            f"type={media_type} bytes={len(body)}"
+        )
         response_headers = {
             "Cache-Control": "no-cache",
             "Access-Control-Allow-Origin": "*",
@@ -408,6 +428,12 @@ let activeStreamIndex = -1;
 let streamCandidates = [];
 let fallbackInProgress = false;
 let fragmentErrors = 0;
+let activeAnimeId = "";
+let activeEpisode = "";
+let activeAudio = "sub";
+let activeProvider = "";
+let excludedProviders = new Set();
+let fallbackAttempts = 0;
 
 function setStatus(text) {
     document.getElementById("status").textContent = text;
@@ -437,20 +463,15 @@ function showEmbed(url) {
     setStatus("HLS failed before playback. Switched to provider's embedded player.");
 }
 
-function tryNextStream(reason) {
+async function tryNextStream(reason) {
     if (fallbackInProgress) return;
     fallbackInProgress = true;
     clearPlayback();
 
-    const current = streamCandidates[activeStreamIndex];
-    if (current && current.embed) {
-        showEmbed(current.embed);
-        return;
-    }
-
+    // First try another direct source returned by the same provider.
     for (let i = activeStreamIndex + 1; i < streamCandidates.length; i++) {
         const candidate = streamCandidates[i];
-        if (candidate && candidate.url) {
+        if (candidate && candidate.url && candidate.type !== "embed") {
             activeStreamIndex = i;
             fallbackInProgress = false;
             startStream(candidate);
@@ -458,12 +479,49 @@ function tryNextStream(reason) {
         }
     }
 
-    const embed = streamCandidates.find(s => s && s.embed);
+    if (activeProvider) excludedProviders.add(activeProvider);
+
+    // The original extraction response may contain only one provider. Request
+    // fresh streams while excluding failed providers so the race selects a
+    // different catalogue instead of returning the same broken manifest.
+    if (fallbackAttempts < 2 && activeAnimeId && activeEpisode && activeProvider) {
+        fallbackAttempts += 1;
+        const excluded = Array.from(excludedProviders).join(",");
+        setStatus("Playback failed (" + reason + "). Trying another server...");
+        try {
+            const endpoint = "/anime/extract/" + encodeURIComponent(activeAnimeId)
+                + "?e=" + encodeURIComponent(activeEpisode)
+                + "&type=" + encodeURIComponent(activeAudio)
+                + "&exclude=" + encodeURIComponent(excluded);
+            const response = await fetch(endpoint);
+            const data = await response.json();
+            const alternatives = Array.isArray(data.streams) ? data.streams : [];
+            const nextProvider = String(data.provider || "").toLowerCase();
+            if (response.ok && alternatives.length && nextProvider && !excludedProviders.has(nextProvider)) {
+                activeProvider = nextProvider;
+                streamCandidates = alternatives.map(item => ({...item, providerName: nextProvider}));
+                activeStreamIndex = 0;
+                fallbackInProgress = false;
+                startStream(streamCandidates[0]);
+                setStatus("Switched to " + nextProvider + ". Checking playback...");
+                return;
+            }
+            if (nextProvider) excludedProviders.add(nextProvider);
+            console.warn("No alternate provider stream:", data.detail || response.status);
+        } catch (error) {
+            console.warn("Alternate provider request failed:", error);
+        }
+    }
+
+    const embed = (streamCandidates.find(s => s && s.type === "embed" && s.embed)
+        || streamCandidates.find(s => s && s.embed) || {}).embed;
     if (embed) {
-        showEmbed(embed.embed);
+        fallbackInProgress = false;
+        showEmbed(embed);
         return;
     }
-    setStatus("Playback failed: " + reason + ". No working fallback source was returned.");
+    fallbackInProgress = false;
+    setStatus("Playback failed: " + reason + ". No alternate provider returned a playable source.");
 }
 
 function startStream(stream) {
@@ -513,10 +571,10 @@ function startStream(stream) {
             instance.on(Hls.Events.MANIFEST_PARSED, function() {
                 setStatus("Playlist loaded. Waiting for video data...");
                 playbackTimer = setTimeout(function() {
-                    if (video.paused || video.readyState < 2) {
+                    if (video.readyState < 2) {
                         tryNextStream("no video frame received within 15 seconds");
                     }
-                }, 15000);
+                }, 25000);
             });
             instance.on(Hls.Events.FRAG_LOADED, function() {
                 setStatus("Video segments received. Waiting for playback...");
@@ -545,10 +603,10 @@ function startStream(stream) {
         } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
             video.src = proxyUrl;
             playbackTimer = setTimeout(function() {
-                if (video.paused || video.readyState < 2) {
+                if (video.readyState < 2) {
                     tryNextStream("native HLS did not start");
                 }
-            }, 15000);
+            }, 25000);
         } else {
             tryNextStream("HLS is not supported by this browser");
         }
@@ -597,6 +655,12 @@ async function loadStream() {
     activeStreamIndex = -1;
     streamCandidates = [];
     fallbackInProgress = false;
+    activeAnimeId = animeId;
+    activeEpisode = episode;
+    activeAudio = type;
+    activeProvider = "";
+    excludedProviders = new Set();
+    fallbackAttempts = 0;
     document.getElementById("video").style.display = "block";
     document.getElementById("embedPlayer").style.display = "none";
     document.getElementById("embedPlayer").removeAttribute("src");
@@ -622,12 +686,13 @@ async function loadStream() {
         }
 
         // Try direct media first, then the same provider's embed, then other servers.
+        activeProvider = String(data.provider || "").toLowerCase();
         const selected = streams.find(s => s && s.isActive) || streams[0];
         streamCandidates = [
             selected,
             ...streams.filter(s => s !== selected && s && s.type !== "embed"),
             ...streams.filter(s => s && s.type === "embed")
-        ];
+        ].map(item => ({...item, providerName: activeProvider}));
         activeStreamIndex = 0;
         startStream(streamCandidates[0]);
     } catch (error) {
